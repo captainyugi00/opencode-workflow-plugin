@@ -1,0 +1,82 @@
+{
+  "name": "opencode-workflow-plugin",
+  "version": "0.1.0",
+  "description": "Workflows for OpenCode: script-orchestrated swarms of subagents with sections, shared knowledge, self-improvement, and first-class TUI/Desktop views.",
+  "type": "module",
+  "license": "MIT",
+  "author": "captainyugi00",
+  "homepage": "https://github.com/captainyugi00/opencode-workflow-plugin#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/captainyugi00/opencode-workflow-plugin.git"
+  },
+  "bugs": {
+    "url": "https://github.com/captainyugi00/opencode-workflow-plugin/issues"
+  },
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "workflow",
+    "workflows",
+    "subagents",
+    "multi-agent",
+    "orchestration"
+  ],
+  "exports": {
+    ".": "./src/index.ts",
+    "./rpc": "./src/rpc.ts",
+    "./tui": "./src/tui/index.tsx",
+    "./gui-experimental": "./gui/plugin.toml"
+  },
+  "files": [
+    "src",
+    "gui",
+    "workflows",
+    "skills",
+    "docs",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.gui.json",
+    "test": "node --test --test-reporter=spec \"test/*.test.ts\"",
+    "test:watch": "node --test --watch \"test/*.test.ts\"",
+    "check": "npm run typecheck && npm test"
+  },
+  "dependencies": {
+    "@opencode/plugin": "2.6.7"
+  },
+  "peerDependencies": {
+    "@opencode/theme": ">=2.6.7",
+    "@opentui/core": ">=0.8.0",
+    "@opentui/solid": ">=0.8.0",
+    "solid-js": ">=1.9.0"
+  },
+  "peerDependenciesMeta": {
+    "@opencode/theme": {
+      "optional": true
+    },
+    "@opentui/core": {
+      "optional": true
+    },
+    "@opentui/solid": {
+      "optional": true
+    },
+    "solid-js": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@opencode/client": "2.6.7",
+    "@opencode/theme": "2.6.7",
+    "@opentui/core": "0.9.18",
+    "@opentui/solid": "0.9.18",
+    "@types/node": "24.12.2",
+    "solid-js": "1.9.17",
+    "typescript": "5.9.3"
+  },
+  "engines": {
+    "node": ">=22.18.0"
+  }
+}
