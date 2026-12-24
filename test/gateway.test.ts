@@ -113,6 +113,11 @@ class FakeHost implements GatewayHost {
         ...(session.metadata ? { metadata: session.metadata } : {}),
       }
     },
+    update: async ({ sessionID, metadata }) => {
+      const session = this.sessions.get(sessionID)
+      if (!session) throw new Error(`Session not found: ${sessionID}`)
+      if (metadata !== undefined) session.metadata = metadata
+    },
     prompt: async ({ sessionID, text }) => {
       const session = this.sessions.get(sessionID)
       if (!session) throw new Error(`Session not found: ${sessionID}`)

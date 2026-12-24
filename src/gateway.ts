@@ -8,6 +8,13 @@ import { WORKFLOW_RESULT_TOOL } from "./prompt.ts"
 
 /** Key in a child session's metadata that marks it as a workflow agent. */
 export const WORKFLOW_METADATA_KEY = "workflows"
+/**
+ * OpenCode's internal child-session marker (see `CodeModeAgents.sessionMarker` in core).
+ * Marking workflow children as Code Mode "agent" children makes them finish quietly
+ * instead of each sending a separate `<background-result kind="subagent">` message to
+ * the parent session; the workflow runtime sends one consolidated report itself.
+ */
+const QUIET_CHILD_METADATA_KEY = "codemodeAgent"
 
 export interface WorkflowChildMarker {
   runID: string
@@ -64,6 +71,7 @@ export interface GatewayHost {
       permissions?: ReadonlyArray<{ action: string; resource: string; effect: "allow" | "deny" | "ask" }> | null
     }): Promise<{ id: string; [key: string]: unknown }>
     get(input: { sessionID: string }): Promise<{ id: string; model?: GatewayModelRef; metadata?: Record<string, unknown> }>
+    update?(input: { sessionID: string; metadata?: Record<string, unknown> }): Promise<unknown>
     prompt(input: {
       sessionID: string
       text: string
@@ -430,6 +438,21 @@ export class OpenCodeGateway implements AgentGateway {
       throw new WorkflowAgentError(`Could not create workflow agent session: ${errorMessage(error)}`)
     }
     const sessionID = child.id
+    if (this.host.session.update) {
+      try {
+        await this.host.session.update({
+          sessionID,
+          metadata: {
+            [WORKFLOW_METADATA_KEY]: marker,
+            [QUIET_CHILD_METADATA_KEY]: { childID: sessionID, structured: false, kind: "agent" },
+          },
+        })
+      } catch (error) {
+        // Without the quiet marker each child would also report itself to the parent as a
+        // subagent; the workflow still works, the parent just sees extra notices.
+        console.error("[workflows] could not mark workflow child session quiet:", errorMessage(error))
+      }
+    }
     request.onSessionCreated?.(sessionID)
 
     const active: ActiveChild = {

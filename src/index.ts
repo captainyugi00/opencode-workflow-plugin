@@ -82,6 +82,7 @@ export default Plugin.define({
             model?: { providerID: string; id: string; variant?: string }
             metadata?: Record<string, unknown>
           }>,
+        update: (input) => ctx.session.update(input as never),
         prompt: (input) => ctx.session.prompt(input as never),
         wait: (input) => ctx.session.wait(input),
         context: (input) => ctx.session.context(input) as unknown as Promise<GatewayMessage[]>,

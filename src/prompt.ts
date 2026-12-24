@@ -164,9 +164,12 @@ export function formatBackgroundResult(run: WorkflowRunState, maxChars: number):
   lines.push(
     "Full section/agent details and shared knowledge are visible in the Workflows view; each workflow agent is a child session in the Subagents view.",
   )
-  const text = lines.join("\n")
   const attrs = `kind="workflow" runID="${run.id}" name="${run.name}" status="${status}"`
-  return `<background-result ${attrs}>\n${truncateText(text, maxChars)}\n</background-result>`
+  const open = `<background-result ${attrs}>\n`
+  const close = "\n</background-result>"
+  const text = lines.join("\n")
+  const inner = truncateText(text, Math.max(200, maxChars - open.length - close.length - 2))
+  return `${open}${inner}${close}`
 }
 
 export function workflowStatusSummary(run: WorkflowRunState): string {

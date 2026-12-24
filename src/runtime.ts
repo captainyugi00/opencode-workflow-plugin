@@ -1,7 +1,6 @@
 import { randomBytes } from "node:crypto"
 import { format as formatUtil } from "node:util"
 import type {
-  AgentStatus,
   JournalEntry,
   JsonValue,
   KnowledgeEntry,
@@ -1527,5 +1526,3 @@ function describeError(error: unknown): string {
   }
   return String(error)
 }
-
-export type { AgentStatus }
