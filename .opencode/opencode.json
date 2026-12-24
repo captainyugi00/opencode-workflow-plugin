@@ -1,0 +1,6 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  // Load this checkout as a local plugin so OpenCode sessions in this repo can
+  // run and test Workflows while developing the plugin itself.
+  "plugins": ["../"]
+}

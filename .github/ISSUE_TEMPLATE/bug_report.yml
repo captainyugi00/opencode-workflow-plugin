@@ -1,0 +1,67 @@
+name: Bug report
+description: Report a problem with a workflow, the script runtime, or a UI view
+title: "bug: "
+labels: ["bug", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug. Please redact API keys, tokens and private code before posting.
+  - type: input
+    id: opencode-version
+    attributes:
+      label: OpenCode version and surface
+      description: Output of `opencode --version` and whether you use the TUI, Desktop app, or headless server.
+      placeholder: "2.6.7, Desktop on Windows 11"
+    validations:
+      required: true
+  - type: input
+    id: plugin-version
+    attributes:
+      label: Plugin version / commit
+      placeholder: "0.1.0 or commit sha"
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Workflow script runtime (agent/section/parallel/pipeline/knowledge/memory)
+        - Bug-hunt workflow
+        - Subagents view / child sessions
+        - TUI panel (/workflows)
+        - Desktop panel / composer pill
+        - Tool or command (/workflow, workflow tool)
+        - Install / loading / types
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: Include the run status/error or a screenshot/description of the UI.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal reproduction
+      description: The workflow script (or smallest version), the start command/tool call, and relevant log lines.
+      render: markdown
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I searched existing issues and this is not a duplicate.
+          required: true
+        - label: I removed secrets and private code from this report.
+          required: true
