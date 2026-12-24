@@ -1,0 +1,141 @@
+import test from "node:test"
+import assert from "node:assert/strict"
+import { access, readFile } from "node:fs/promises"
+import { fileURLToPath } from "node:url"
+import path from "node:path"
+import { formatBackgroundResult } from "../src/prompt.ts"
+import type { WorkflowRunState } from "../src/types.ts"
+
+const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
+
+test("package exports and documented files exist", async () => {
+  const manifest = JSON.parse(await readFile(path.join(root, "package.json"), "utf8")) as {
+    exports: Record<string, string>
+    files: string[]
+  }
+  for (const target of Object.values(manifest.exports)) {
+    await access(path.join(root, target))
+  }
+  for (const file of [
+    "workflows/bug-hunt.js",
+    "gui/plugin.toml",
+    "gui/init.js",
+    "gui/view.js",
+    "gui/format.js",
+    "skills/workflows/SKILL.md",
+    ".opencode/skills/workflows/SKILL.md",
+    "docs/workflow-script-api.md",
+    "docs/architecture.md",
+    "docs/development.md",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE",
+  ]) {
+    await access(path.join(root, file))
+  }
+  assert.ok(manifest.files.includes("workflows"))
+  assert.ok(manifest.files.includes("gui"))
+})
+
+test("skill copies stay in sync", async () => {
+  const canonical = await readFile(path.join(root, "skills/workflows/SKILL.md"), "utf8")
+  const local = await readFile(path.join(root, ".opencode/skills/workflows/SKILL.md"), "utf8")
+  assert.equal(local, canonical)
+  assert.match(canonical, /^---\nname: workflows\n/)
+})
+
+test("background reports keep their envelope even when truncated", () => {
+  const run: WorkflowRunState = {
+    id: "wf_test",
+    name: "demo",
+    description: "Demo workflow",
+    sessionID: "ses_parent",
+    directory: "/repo",
+    status: "completed",
+    createdAt: 1,
+    startedAt: 2,
+    finishedAt: 12,
+    meta: {
+      name: "demo",
+      description: "Demo workflow",
+      sections: ["Work"],
+      tags: [],
+      learning: { enabled: true, reflect: true, maxLessons: 30 },
+      limits: {},
+      raw: {},
+    },
+    script: "",
+    scriptHash: "hash",
+    defaultAgent: "workflow-worker",
+    limits: { maxConcurrentAgents: 2, maxAgents: 10 },
+    sections: [{ id: "s1", index: 0, title: "Work", iteration: 1, status: "completed", startedAt: 2, finishedAt: 10, agentIds: ["a1"], summary: "1 agent · 1 completed" }],
+    agents: [
+      {
+        id: "a1",
+        index: 0,
+        seq: 1,
+        label: "worker",
+        sectionId: "s1",
+        sectionIndex: 0,
+        sectionTitle: "Work",
+        sectionIteration: 1,
+        agent: "workflow-worker",
+        status: "completed",
+        promptPreview: "Do work",
+        structured: false,
+        attempts: 1,
+        startedAt: 2,
+        finishedAt: 10,
+        resultPreview: "done",
+      },
+    ],
+    knowledge: [],
+    logs: [],
+    journal: {},
+    result: "x".repeat(50_000),
+    usage: { agentCalls: 1, executedAgents: 1, replayedAgents: 0, failedAgents: 0, skippedAgents: 0 },
+    learning: { reflected: true, lessonsAdded: 2 },
+    attempt: 1,
+    resumable: false,
+  }
+  const report = formatBackgroundResult(run, 1200)
+  assert.ok(report.startsWith('<background-result kind="workflow" runID="wf_test" name="demo" status="completed">\n'))
+  assert.ok(report.endsWith("\n</background-result>"))
+  assert.ok(report.length < 1400, `report should respect maxChars (was ${report.length})`)
+  assert.match(report, /Workflow: demo — Demo workflow/)
+  assert.match(report, /Learned: 2 new lesson/)
+  assert.match(report, /## Section summary/)
+})
+
+test("failed reports include resume hint when resumable", () => {
+  const run = {
+    id: "wf_fail",
+    name: "demo",
+    description: "Demo",
+    sessionID: "ses_parent",
+    directory: "/repo",
+    status: "failed",
+    createdAt: 1,
+    startedAt: 2,
+    finishedAt: 12,
+    meta: { name: "demo", description: "Demo", sections: [], tags: [], learning: { enabled: false, reflect: false, maxLessons: 30 }, limits: {}, raw: {} },
+    script: "",
+    scriptHash: "hash",
+    defaultAgent: "workflow-worker",
+    limits: { maxConcurrentAgents: 2, maxAgents: 10 },
+    sections: [],
+    agents: [],
+    knowledge: [],
+    logs: [],
+    journal: {},
+    error: "boom",
+    usage: { agentCalls: 0, executedAgents: 0, replayedAgents: 0, failedAgents: 0, skippedAgents: 0 },
+    learning: { reflected: false, lessonsAdded: 0 },
+    attempt: 1,
+    resumable: true,
+  } satisfies WorkflowRunState
+  const report = formatBackgroundResult(run, 5000)
+  assert.match(report, /Status: failed/)
+  assert.match(report, /Error:\nboom/)
+  assert.match(report, /action:"resume"/)
+})
