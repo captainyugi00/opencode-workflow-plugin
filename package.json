@@ -74,10 +74,10 @@
   "devDependencies": {
     "@opencode/client": "2.6.7",
     "@opencode/theme": "2.6.7",
-    "@opentui/core": "0.9.18",
-    "@opentui/solid": "0.9.18",
+    "@opentui/core": "0.9.19",
+    "@opentui/solid": "0.9.19",
     "@types/node": "24.12.2",
-    "solid-js": "1.9.17",
+    "solid-js": "2.0.6",
     "typescript": "5.9.3"
   },
   "engines": {
