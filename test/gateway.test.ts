@@ -11,6 +11,7 @@ import {
 import { WORKFLOW_METADATA_KEY } from "../src/gateway.ts"
 import { WorkflowAgentError, WorkflowCancelledError } from "../src/errors.ts"
 import type { AgentRunRequest } from "../src/runtime.ts"
+import type { WorkflowCostUsage } from "../src/types.ts"
 
 const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
@@ -26,6 +27,7 @@ interface FakeSession {
   waiters: Array<() => void>
   promptCount: number
   assistantCounter: number
+  usage?: { cost?: number; tokens?: unknown }
 }
 
 interface ResponderResult {
@@ -37,6 +39,8 @@ interface ResponderResult {
   hang?: boolean
   /** Called instead of automatically emitting a terminal event. */
   manual?: boolean
+  cost?: number
+  tokens?: unknown
 }
 
 type Responder = (input: {
@@ -111,6 +115,7 @@ class FakeHost implements GatewayHost {
         id: session.id,
         ...(session.model ? { model: session.model } : {}),
         ...(session.metadata ? { metadata: session.metadata } : {}),
+        ...(session.usage ? { cost: session.usage.cost, tokens: session.usage.tokens } : {}),
       }
     },
     update: async ({ sessionID, metadata }) => {
@@ -135,6 +140,8 @@ class FakeHost implements GatewayHost {
             id: `msg_${session.assistantCounter}`,
             type: "assistant",
             content,
+            ...(result.cost === undefined ? {} : { cost: result.cost }),
+            ...(result.tokens === undefined ? {} : { tokens: result.tokens }),
           })
           if (!result.terminal || result.terminal === "succeeded") {
             this.finishTurn(session)
@@ -278,6 +285,53 @@ test("gateway creates a real child session with workflow metadata and captures f
     assert.equal(host.prompts.length, 1)
     assert.match(host.prompts[0]!.text, /Audit auth/)
     assert.equal(gateway.isStructuredSession("ses_1"), false)
+  } finally {
+    await gateway.stop()
+  }
+})
+
+test("gateway reports live usage events and final session tokens and cost", async () => {
+  const { gateway } = await setup(({ sessionID, host: h }) => {
+    const session = h.sessions.get(sessionID)!
+    const tokens = { input: 100, output: 20, reasoning: 5, cache: { read: 50, write: 10 } }
+    session.usage = { cost: 0.01, tokens }
+    h.emit("session.usage.updated", { sessionID, cost: 0.01, tokens })
+    return { text: "done" }
+  })
+  try {
+    const updates: WorkflowCostUsage[] = []
+    const result = await gateway.run(request({ label: "measured", onUsage: (usage) => updates.push(usage) }))
+    assert.equal(result.text, "done")
+    assert.equal(result.usage?.cost, 0.01)
+    assert.deepEqual(result.usage?.tokens, {
+      input: 100,
+      output: 20,
+      reasoning: 5,
+      cacheRead: 50,
+      cacheWrite: 10,
+    })
+    assert.ok(updates.length >= 1, "live usage callback should fire")
+    assert.equal(updates.at(-1)?.cost, 0.01)
+  } finally {
+    await gateway.stop()
+  }
+})
+
+test("gateway falls back to summing assistant message usage when session totals are absent", async () => {
+  const { gateway } = await setup(() => ({
+    text: "done",
+    cost: 0.02,
+    tokens: { input: 200, output: 40, reasoning: 10, cache: { read: 0, write: 5 } },
+  }))
+  try {
+    const updates: WorkflowCostUsage[] = []
+    const result = await gateway.run(request({ label: "fallback", onUsage: (usage) => updates.push(usage) }))
+    assert.equal(result.usage?.cost, 0.02)
+    assert.equal(result.usage?.tokens.input, 200)
+    assert.equal(result.usage?.tokens.output, 40)
+    assert.equal(result.usage?.tokens.reasoning, 10)
+    assert.equal(result.usage?.tokens.cacheWrite, 5)
+    assert.ok(updates.length >= 1)
   } finally {
     await gateway.stop()
   }

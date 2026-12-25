@@ -1,10 +1,12 @@
-import type { WorkflowRunSnapshot } from "./types.ts"
+import type { WorkflowRunSnapshot, WorkflowUpdateInfo } from "./types.ts"
 import type { WorkflowService } from "./service.ts"
 import type { WorkflowPluginOptions } from "./options.ts"
 import { WorkflowError, errorMessage } from "./errors.ts"
+import { UpdateError } from "./update/manager.ts"
 import { formatDuration, oneLine, truncateText } from "./json.ts"
 import { WORKFLOW_AUTHORING_GUIDE } from "./guide.ts"
 import { WORKFLOW_RESULT_TOOL, WORKFLOW_TOOL } from "./prompt.ts"
+import { formatUsageCompact, formatUsd, totalTokens, formatTokensFull } from "./usage.ts"
 
 export interface ResultGateway {
   submitStructuredResult(
@@ -13,10 +15,18 @@ export interface ResultGateway {
   ): { ok: true } | { ok: false; errors: string[]; message: string }
 }
 
+export interface UpdateToolController {
+  info(): WorkflowUpdateInfo
+  check(options?: { force?: boolean }): Promise<WorkflowUpdateInfo>
+  apply(): Promise<WorkflowUpdateInfo>
+  dismiss(version?: string): Promise<WorkflowUpdateInfo>
+}
+
 export interface ToolDeps {
   service: WorkflowService
   options: WorkflowPluginOptions
   directory: string
+  update?: UpdateToolController
 }
 
 export interface ToolTextResult {
@@ -26,6 +36,7 @@ export interface ToolTextResult {
 
 interface WorkflowToolInput {
   action?: unknown
+  mode?: unknown
   script?: unknown
   name?: unknown
   path?: unknown
@@ -62,6 +73,12 @@ function describeSnapshotStatus(run: WorkflowRunSnapshot): string {
   lines.push(
     `usage: ${run.agents.length} agent(s) (${run.usage.executedAgents} executed, ${run.usage.replayedAgents} replayed, ${run.usage.failedAgents} failed)`,
   )
+  if ((run.tokens && totalTokens(run.tokens) > 0) || (run.cost ?? 0) > 0) {
+    const parts: string[] = []
+    if (run.tokens && totalTokens(run.tokens) > 0) parts.push(`${formatTokensFull(totalTokens(run.tokens))} tokens`)
+    if ((run.cost ?? 0) > 0) parts.push(formatUsd(run.cost ?? 0))
+    lines.push(`tokens & cost: ${parts.join(" · ")}`)
+  }
   if (run.learning.reflected) lines.push(`learning: reflected, ${run.learning.lessonsAdded} new lesson(s) saved`)
   else if (run.learning.error) lines.push(`learning: reflection failed (${run.learning.error})`)
 
@@ -89,9 +106,10 @@ function describeSnapshotStatus(run: WorkflowRunSnapshot): string {
     if (run.agents.length > agents.length) lines.push(`(showing the last ${agents.length} of ${run.agents.length})`)
     for (const agent of agents) {
       const state = agent.status === "running" && agent.startedAt !== undefined ? `${agent.status} ${formatDuration(Date.now() - agent.startedAt)}` : agent.status
+      const agentUsage = formatUsageCompact({ tokens: agent.tokens, cost: agent.cost })
       const result = agent.error ? `error: ${truncateText(oneLine(agent.error), 220)}` : agent.resultPreview ? truncateText(oneLine(agent.resultPreview), 260) : ""
       lines.push(
-        `- [${agent.sectionTitle}${agent.sectionIteration > 1 ? ` #${agent.sectionIteration}` : ""}] ${agent.label} (${agent.agent}${agent.replayed ? ", replayed" : ""}) — ${state}${result ? `: ${result}` : ""}${agent.childSessionID ? ` · session ${agent.childSessionID}` : ""}`,
+        `- [${agent.sectionTitle}${agent.sectionIteration > 1 ? ` #${agent.sectionIteration}` : ""}] ${agent.label} (${agent.agent}${agent.replayed ? ", replayed" : ""}) — ${state}${agentUsage ? ` · ${agentUsage}` : ""}${result ? `: ${result}` : ""}${agent.childSessionID ? ` · session ${agent.childSessionID}` : ""}`,
       )
     }
   }
@@ -125,6 +143,35 @@ function describeSnapshotStatus(run: WorkflowRunSnapshot): string {
   return lines.join("\n")
 }
 
+function describeUpdateStatus(info: WorkflowUpdateInfo): string {
+  const lines: string[] = []
+  lines.push(
+    `Workflows v${info.current} — ${info.mode === "managed" ? "managed install" : `${info.mode} copy`}${info.managed ? " (self-update enabled)" : " (read-only for update installs)"}; autoUpdate ${info.autoUpdate ? "on" : "off"}.`,
+  )
+  if (info.justUpdated) lines.push(`Just updated from v${info.justUpdated.from} to v${info.justUpdated.to}.`)
+  if (info.latest) {
+    if (info.available && !info.dismissed) lines.push(`Update available: v${info.latest}`)
+    else if (info.available && info.dismissed) lines.push(`Update v${info.latest} is available (dismissed).`)
+    else if (info.status === "installed") lines.push(`v${info.latest} is installed and will be active after reload.`)
+    else lines.push(`Up to date; latest release is v${info.latest}.`)
+  } else if (info.status === "disabled") {
+    lines.push("Automatic update checks are disabled (autoUpdate: false).")
+  } else if (info.checkedAt) {
+    lines.push("No newer GitHub release found.")
+  } else {
+    lines.push("No update check has run yet.")
+  }
+  lines.push(`Status: ${info.status}${info.busy ? " (workflow active)" : ""}`)
+  if (info.checkedAt) lines.push(`Last checked: ${new Date(info.checkedAt).toISOString()}`)
+  if (info.releaseUrl) lines.push(`Release: ${info.releaseUrl}`)
+  if (info.releaseNotes) lines.push(`Notes:\n${info.releaseNotes}`)
+  if (info.error) lines.push(`Error: ${info.error}`)
+  if (info.available && !info.managed) {
+    lines.push("Install the managed copy (see the README install section) to enable automatic updates.")
+  }
+  return lines.join("\n")
+}
+
 function summarizeRunList(runs: WorkflowRunSnapshot[]): string {
   if (runs.length === 0) return "No workflow runs are recorded for this session."
   return runs
@@ -152,6 +199,7 @@ export function buildWorkflowTool(deps: ToolDeps) {
       '- "cancel" / "pause" / "resume": control a run by `runID`. Resume replays completed agent calls from the journal; it also works on failed/cancelled/interrupted runs.',
       '- "save": save `script` (or a finished `runID`) as a reusable workflow in .opencode/workflows (scope "project", default) or ~/.config/opencode/workflows (scope "global").',
       '- "memory": read the persistent lessons/facts saved for workflow `name`.',
+      '- "update": inspect, check or install plugin updates from GitHub releases. Optional `mode`: "status" (default), "check", "apply" or "dismiss". Managed installs update automatically when idle; other copies can check but not self-install.',
       "",
       "Scripts start with `export const meta = { name, description, sections? }` followed by plain JS with top-level await: agent(prompt, { label, section?, schema?, agent?, model?, retries?, knowledge? }), section(title), parallel(items, fn)/parallel(tasks), pipeline(items, ...stages), log(), knowledge, memory, args. Workflow agents are real child sessions and appear in the Subagents view. Later agents automatically receive a shared-knowledge brief of earlier results, plus lessons learned from previous runs.",
     ].join("\n"),
@@ -161,8 +209,13 @@ export function buildWorkflowTool(deps: ToolDeps) {
       properties: {
         action: {
           type: "string",
-          enum: ["start", "status", "list", "cancel", "pause", "resume", "save", "guide", "memory"],
+          enum: ["start", "status", "list", "cancel", "pause", "resume", "save", "guide", "memory", "update"],
           description: "Operation to perform.",
+        },
+        mode: {
+          type: "string",
+          enum: ["status", "check", "apply", "dismiss"],
+          description: 'Update operation for action "update" (default "status").',
         },
         script: {
           type: "string",
@@ -319,6 +372,39 @@ export function buildWorkflowTool(deps: ToolDeps) {
           return {
             content: truncateText(JSON.stringify(summary, null, 2), 14000),
             metadata: { action, name, lessons: doc.lessons.length, facts: Object.keys(doc.entries).length },
+          }
+        }
+        case "update": {
+          if (!deps.update) throw new WorkflowError("Update management is not available in this configuration.")
+          const mode = stringField(input, "mode") ?? "status"
+          if (mode !== "status" && mode !== "check" && mode !== "apply" && mode !== "dismiss") {
+            throw new WorkflowError('`mode` must be "status", "check", "apply" or "dismiss".')
+          }
+          try {
+            const info =
+              mode === "check"
+                ? await deps.update.check({ force: true })
+                : mode === "apply"
+                  ? await deps.update.apply()
+                  : mode === "dismiss"
+                    ? await deps.update.dismiss()
+                    : deps.update.info()
+            return {
+              content: describeUpdateStatus(info),
+              metadata: {
+                action,
+                mode,
+                current: info.current,
+                ...(info.latest === undefined ? {} : { latest: info.latest }),
+                available: info.available,
+                status: info.status,
+                installMode: info.mode,
+                managed: info.managed,
+              },
+            }
+          } catch (error) {
+            if (error instanceof UpdateError) throw new WorkflowError(error.message)
+            throw error
           }
         }
         default:

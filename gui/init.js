@@ -15,12 +15,18 @@ module.exports = plugin.defineWindow((ctx) => {
   const Tabs = ctx.GetService("Tabs");
   const Toast = ctx.GetService("Toast");
   const Popover = ctx.GetService("Popover");
+  const Links = ctx.GetService("Links");
 
   const changed = ctx.CreateSignal();
   /** @type {Map<string, any>} */
   const sessions = new Map();
   /** @type {Set<string>} */
   const owned = new Set();
+  /** @type {any} */
+  let globalUpdate = null;
+  let pluginVersion = "";
+  let announcedAvailable = "";
+  let announcedUpdatedAt = 0;
   let versionCounter = 0;
   let disposed = false;
   /** @type {TaskHandle | null} */
@@ -43,6 +49,7 @@ module.exports = plugin.defineWindow((ctx) => {
         error: null,
         loadedAt: 0,
         request: 0,
+        open: {},
       };
       sessions.set(sessionID, entry);
     }
@@ -81,6 +88,27 @@ module.exports = plugin.defineWindow((ctx) => {
       return unwrapRpc(res);
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
+  /** @param {any} update */
+  function announceUpdate(update) {
+    if (!update) return;
+    if (update.justUpdated && update.justUpdated.at !== announcedUpdatedAt) {
+      announcedUpdatedAt = update.justUpdated.at;
+      if (Date.now() - update.justUpdated.at <= 15 * 60 * 1000) {
+        Toast.Success("Workflows updated", `v${update.justUpdated.to} is active (was v${update.justUpdated.from}).`);
+      }
+    }
+    if (update.available && !update.dismissed && update.latest && update.latest !== announcedAvailable) {
+      announcedAvailable = update.latest;
+      if (update.busy) {
+        Toast.Info("Workflows update available", `v${update.latest} is ready; it installs after active workflows finish.`);
+      } else if (update.mode === "managed" && update.autoUpdate) {
+        Toast.Info("Workflows update available", `Installing v${update.latest} from GitHub when idle.`);
+      } else {
+        Toast.Info("Workflows update available", `v${update.latest} is available (current v${update.current}).`);
+      }
     }
   }
 
@@ -147,6 +175,9 @@ module.exports = plugin.defineWindow((ctx) => {
           entry.signature = signature;
           entry.error = null;
           applyOwnership(snapshot);
+          if (snapshot.update) globalUpdate = snapshot.update;
+          if (snapshot.plugin && typeof snapshot.plugin.version === "string") pluginVersion = snapshot.plugin.version;
+          announceUpdate(snapshot.update);
           bump();
         } else if (entry.error !== null) {
           entry.error = null;
@@ -227,6 +258,126 @@ module.exports = plugin.defineWindow((ctx) => {
     Layout.OpenPanel("workflows", sessionID ? { sessionId: sessionID } : undefined);
   }
 
+  /**
+   * @param {"status" | "check" | "apply" | "dismiss"} action
+   * @param {string | undefined} sessionID
+   * @param {string | undefined} directory
+   * @param {string | undefined} version
+   * @param {boolean} [silent]
+   * @returns {Promise<{ ok: true; update: any } | { ok: false; error: string }>}
+   */
+  async function runUpdateAction(action, sessionID, directory, version, silent) {
+    /** @type {any} */
+    const input = { action };
+    if (version) input.version = version;
+    const result = await callRpc("update", input, directory || "");
+    if (!result.ok) return { ok: false, error: result.error || "Request failed" };
+    const payload = result.value && typeof result.value === "object" ? result.value : {};
+    const update = payload.update ? fmt.normalizeUpdate(payload.update) : null;
+    if (update) {
+      globalUpdate = update;
+      if (sessionID) {
+        const entry = sessions.get(sessionID);
+        if (entry && entry.snapshot) {
+          entry.snapshot = { ...entry.snapshot, update };
+          entry.signature = JSON.stringify(entry.snapshot);
+        }
+      }
+      if (!silent) announceUpdate(update);
+      bump();
+    }
+    return { ok: true, update };
+  }
+
+  /**
+   * @param {string} sessionID
+   * @param {string} directory
+   */
+  function checkUpdate(sessionID, directory) {
+    task.spawn(async () => {
+      const result = await runUpdateAction("check", sessionID, directory, undefined, true);
+      if (!result.ok) {
+        Toast.Error("Update check failed", result.error || "Request failed");
+        return;
+      }
+      const update = result.update;
+      if (update) {
+        if (update.available && !update.dismissed) {
+          Toast.Info("Update available", `Workflows v${update.latest} is available (current v${update.current}).`);
+        } else {
+          Toast.Success("Workflows is up to date", `v${update.current} is the latest release.`);
+        }
+      }
+      if (sessionID) loadSession(sessionID, directory);
+    });
+  }
+
+  /**
+   * @param {string} sessionID
+   * @param {string} directory
+   */
+  function applyUpdate(sessionID, directory) {
+    task.spawn(async () => {
+      const result = await runUpdateAction("apply", sessionID, directory, undefined, true);
+      if (!result.ok) {
+        Toast.Error("Update failed", result.error || "Request failed");
+        if (sessionID) loadSession(sessionID, directory);
+        return;
+      }
+      const update = result.update;
+      if (update && update.status === "installed") {
+        Toast.Success(
+          "Workflows updated",
+          `v${update.latest} is installed. OpenCode reloads the plugin automatically.`,
+        );
+      }
+      if (sessionID) loadSession(sessionID, directory);
+    });
+  }
+
+  /**
+   * @param {string} sessionID
+   * @param {string} directory
+   * @param {string} version
+   */
+  function dismissUpdate(sessionID, directory, version) {
+    task.spawn(async () => {
+      const result = await runUpdateAction("dismiss", sessionID, directory, version, true);
+      if (!result.ok) Toast.Error("Could not dismiss update", result.error || "Request failed");
+      if (sessionID) loadSession(sessionID, directory);
+    });
+  }
+
+  /** @param {string} url */
+  function openRelease(url) {
+    if (typeof url !== "string" || url === "") return;
+    try {
+      if (Links && typeof Links.Open === "function" && Links.Open({ href: url })) return;
+    } catch (_error) {
+      // fall through to showing the URL
+    }
+    Toast.Info("Release notes", url);
+  }
+
+  /**
+   * @param {string} sessionID
+   * @param {string} key
+   */
+  function toggleOpen(sessionID, key) {
+    const entry = entryFor(sessionID);
+    entry.open[key] = !entry.open[key];
+    bump();
+  }
+
+  /**
+   * @param {string} sessionID
+   * @param {string} key
+   */
+  function isOpen(sessionID, key) {
+    const entry = sessions.get(sessionID);
+    return Boolean(entry && entry.open && entry.open[key]);
+  }
+
   const deps = {
     version: () => versionCounter,
     entryFor,
@@ -234,6 +385,14 @@ module.exports = plugin.defineWindow((ctx) => {
     control,
     openAgent,
     openPanel,
+    checkUpdate,
+    applyUpdate,
+    dismissUpdate,
+    openRelease,
+    toggleOpen,
+    isOpen,
+    update: () => globalUpdate,
+    pluginVersion: () => pluginVersion,
   };
 
   ctx.AddPanel({
@@ -251,17 +410,36 @@ module.exports = plugin.defineWindow((ctx) => {
     order: 20,
     show(/** @type {any} */ props) {
       const entry = sessions.get(props.sessionId);
-      if (!entry || !entry.snapshot) return null;
+      const snapshot = entry && entry.snapshot;
+      const update = (snapshot && snapshot.update) || globalUpdate;
       const now = Date.now();
-      const active = entry.snapshot.runs.filter(fmt.isActive);
-      const candidate = active[0] || entry.snapshot.runs.find((/** @type {any} */ run) => fmt.showRunInPill(run, now));
-      if (!candidate) return null;
-      return {
-        label: fmt.pillLabel(candidate, active.length),
-        icon: "workflows:workflow",
-        tone: fmt.pillTone(candidate, now),
-        title: "Workflows",
-      };
+      const runs = snapshot ? snapshot.runs : [];
+      const active = runs.filter(fmt.isActive);
+      const candidate = active[0] || runs.find((/** @type {any} */ run) => fmt.showRunInPill(run, now));
+      if (candidate) {
+        return {
+          label: fmt.pillLabel(candidate, active.length),
+          icon: "workflows:workflow",
+          tone: fmt.pillTone(candidate, now),
+          title: "Workflows",
+        };
+      }
+      if (update && fmt.showUpdateInPill(update)) {
+        return {
+          label: fmt.updatePillLabel(update),
+          icon: update.status === "installed" ? "check" : "download",
+          tone:
+            update.status === "installed"
+              ? "warning"
+              : update.status === "error"
+                ? "danger"
+                : update.status === "applying"
+                  ? "warning"
+                  : "accent",
+          title: "Workflows update",
+        };
+      }
+      return null;
     },
     renderMenu: (/** @type {any} */ viewApi, /** @type {any} */ props) => view.renderPillMenu(viewApi, props, deps),
   });
@@ -281,6 +459,66 @@ module.exports = plugin.defineWindow((ctx) => {
       if (!routed || !routed.id) return;
       loadSession(routed.id, routed.directory);
       openPanel(routed.id);
+    },
+  });
+
+  ctx.AddCommand({
+    id: "update-check",
+    title: "Workflows: Check for updates",
+    description: "Check GitHub releases for a newer Workflows version",
+    keywords: "workflow workflows update upgrade release version github",
+    group: "Workflows",
+    order: 21,
+    run: () => {
+      const routed = Sessions.Routed();
+      const dir = routed && routed.directory ? routed.directory : undefined;
+      task.spawn(async () => {
+        const result = await runUpdateAction("check", routed && routed.id ? routed.id : undefined, dir, undefined, true);
+        if (!result.ok) {
+          Toast.Error("Update check failed", result.error || "Request failed");
+          return;
+        }
+        const update = result.update;
+        if (!update) return;
+        if (update.available && !update.dismissed) {
+          Toast.Info("Update available", `Workflows v${update.latest} is available (current v${update.current}).`);
+        } else {
+          Toast.Success("Workflows is up to date", `v${update.current} is the latest release.`);
+        }
+        if (routed && routed.id) loadSession(routed.id, routed.directory);
+      });
+    },
+  });
+
+  ctx.AddCommand({
+    id: "update-apply",
+    title: "Workflows: Install update",
+    description: "Download and install the latest Workflows release from GitHub",
+    keywords: "workflow workflows update upgrade install release github",
+    group: "Workflows",
+    order: 22,
+    run: () => {
+      const routed = Sessions.Routed();
+      const dir = routed && routed.directory ? routed.directory : undefined;
+      task.spawn(async () => {
+        const result = await runUpdateAction("apply", routed && routed.id ? routed.id : undefined, dir, undefined, true);
+        if (!result.ok) {
+          if (/already up to date/i.test(result.error || "")) {
+            Toast.Success("Workflows is up to date", result.error || "");
+          } else {
+            Toast.Error("Update not installed", result.error || "Request failed");
+          }
+          return;
+        }
+        const update = result.update;
+        if (update && update.status === "installed") {
+          Toast.Success(
+            "Workflows updated",
+            `v${update.latest} is installed. OpenCode reloads the plugin automatically.`,
+          );
+        }
+        if (routed && routed.id) loadSession(routed.id, routed.directory);
+      });
     },
   });
 

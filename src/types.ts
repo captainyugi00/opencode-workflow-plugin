@@ -63,6 +63,20 @@ export interface WorkflowSectionState {
   summary?: string
 }
 
+export interface WorkflowTokenUsage {
+  input: number
+  output: number
+  reasoning: number
+  cacheRead: number
+  cacheWrite: number
+}
+
+export interface WorkflowCostUsage {
+  tokens: WorkflowTokenUsage
+  /** USD cost reported by OpenCode for the session (includes provider discounts/reported charges). */
+  cost: number
+}
+
 export interface WorkflowAgentState {
   id: string
   index: number
@@ -86,6 +100,10 @@ export interface WorkflowAgentState {
   finishedAt?: number
   resultPreview?: string
   error?: string
+  /** Cumulative token usage reported by OpenCode for this agent's child session. */
+  tokens?: WorkflowTokenUsage
+  /** Cumulative USD cost reported by OpenCode for this agent's child session. */
+  cost?: number
 }
 
 export interface KnowledgeEntry {
@@ -116,6 +134,9 @@ export interface JournalEntry {
   label: string
   agent: string
   recordedAt: number
+  /** Token usage of the original call, reused when the call is replayed. */
+  tokens?: WorkflowTokenUsage
+  cost?: number
 }
 
 export interface RunUsage {
@@ -162,6 +183,10 @@ export interface WorkflowRunState {
   result?: JsonValue
   error?: string
   usage: RunUsage
+  /** Aggregated token usage across all agents (including replayed/retrospective calls). */
+  tokens?: WorkflowTokenUsage
+  /** Aggregated USD cost across all agents (including replayed/retrospective calls). */
+  cost?: number
   learning: RunLearningState
   /** Number of execution attempts, starting at 1. Resuming increments it. */
   attempt: number
@@ -193,6 +218,8 @@ export interface WorkflowRunSnapshot {
   result?: JsonValue
   error?: string
   usage: RunUsage
+  tokens?: WorkflowTokenUsage
+  cost?: number
   learning: RunLearningState
   limits: {
     maxConcurrentAgents: number
@@ -211,12 +238,63 @@ export interface WorkflowSnapshotResponse {
   runs: WorkflowRunSnapshot[]
 }
 
+export type UpdateInstallMode = "managed" | "checkout" | "external"
+
+export type UpdateStatus =
+  | "disabled"
+  | "idle"
+  | "checking"
+  | "up-to-date"
+  | "available"
+  | "applying"
+  | "installed"
+  | "error"
+
+export interface WorkflowUpdateJustUpdated {
+  from: string
+  to: string
+  at: number
+}
+
+/** Update state surfaced to the TUI, Desktop GUI and workflow tool. */
+export interface WorkflowUpdateInfo {
+  current: string
+  latest?: string
+  latestTag?: string
+  available: boolean
+  status: UpdateStatus
+  mode: UpdateInstallMode
+  managed: boolean
+  canApply: boolean
+  autoUpdate: boolean
+  intervalHours: number
+  busy: boolean
+  dismissed: boolean
+  dismissedVersion?: string
+  checkedAt?: number
+  publishedAt?: string
+  releaseUrl?: string
+  releaseNotes?: string
+  installedAt?: number
+  error?: string
+  justUpdated?: WorkflowUpdateJustUpdated
+  repoUrl: string
+}
+
+export interface WorkflowPluginInfo {
+  name: string
+  version: string
+  repoUrl: string
+}
+
 export type WorkflowControlAction = "cancel" | "pause" | "resume"
 
 export interface WorkflowChangedEvent {
-  runID: string
+  runID?: string
   sessionID?: string
   kind: string
+  version?: string
+  status?: string
 }
 
 /** Persisted per-workflow long-term memory, stored in `.opencode/workflows/memory/<name>.json`. */

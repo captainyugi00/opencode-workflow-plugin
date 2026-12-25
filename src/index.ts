@@ -10,6 +10,10 @@ import { WorkflowsRpc } from "./rpc.ts"
 import { buildWorkflowResultTool, buildWorkflowTool } from "./tools.ts"
 import { formatBackgroundResult, WORKFLOW_GUIDANCE, WORKFLOW_RESULT_TOOL, WORKFLOW_WORKER_SYSTEM_PROMPT } from "./prompt.ts"
 import { WorkflowError, errorMessage } from "./errors.ts"
+import { PLUGIN_ROOT, PLUGIN_VERSION } from "./version.ts"
+import { resolveManagedPluginDir, resolveUpdateStateDir } from "./paths.ts"
+import { UPDATE_REPO, UpdateError, UpdateManager } from "./update/manager.ts"
+import type { WorkflowUpdateInfo } from "./types.ts"
 
 function createRunStore(storage: {
   get(key: string): Promise<unknown>
@@ -81,6 +85,8 @@ export default Plugin.define({
             id: string
             model?: { providerID: string; id: string; variant?: string }
             metadata?: Record<string, unknown>
+            cost?: number
+            tokens?: unknown
           }>,
         update: (input) => ctx.session.update(input as never),
         prompt: (input) => ctx.session.prompt(input as never),
@@ -113,7 +119,9 @@ export default Plugin.define({
     gateway.start()
 
     let service: WorkflowService | undefined
+    let updater: UpdateManager | undefined
     let emitWorkflowChanged: ((run: { id: string; sessionID: string }, kind: string) => void) | undefined
+    let emitWorkflowUpdateChanged: ((info: WorkflowUpdateInfo) => void) | undefined
     let disposeRpc: (() => Promise<void>) | undefined
 
     const runtime = new WorkflowRuntime({
@@ -124,6 +132,7 @@ export default Plugin.define({
       log,
       onChanged: (run, kind) => {
         emitWorkflowChanged?.(run, kind)
+        updater?.onActivity()
       },
       onNotify: async (run) => {
         const text = formatBackgroundResult(run, options.maxReportChars)
@@ -151,6 +160,24 @@ export default Plugin.define({
 
     service = new WorkflowService({ runtime, catalog, memory, options })
 
+    const updateManager = new UpdateManager({
+      currentVersion: PLUGIN_VERSION,
+      pluginRoot: PLUGIN_ROOT,
+      managedDir: resolveManagedPluginDir(),
+      stateDir: resolveUpdateStateDir(),
+      repo: UPDATE_REPO,
+      autoUpdate: options.autoUpdate,
+      intervalMs: options.updateCheckIntervalHours * 3_600_000,
+      isBusy: () =>
+        runtime
+          .snapshots()
+          .some((run) => run.status === "running" || run.status === "paused" || run.status === "queued"),
+      onChanged: (info) => emitWorkflowUpdateChanged?.(info),
+      onLog: (message, extra) => log(message, extra),
+    })
+    updater = updateManager
+    await updateManager.init()
+
     const rpcRegistration = await ctx.rpc.register(WorkflowsRpc, {
       snapshot: async (input) => {
         const filter = (input ?? {}) as { sessionID?: string; runID?: string }
@@ -158,7 +185,15 @@ export default Plugin.define({
           ...(typeof filter.sessionID === "string" ? { sessionID: filter.sessionID } : {}),
           ...(typeof filter.runID === "string" ? { runID: filter.runID } : {}),
         })
-        return response
+        return {
+          ...response,
+          plugin: {
+            name: "opencode-workflow-plugin",
+            version: PLUGIN_VERSION,
+            repoUrl: `https://github.com/${UPDATE_REPO}`,
+          },
+          update: updateManager.info(),
+        }
       },
       control: async (input, context) => {
         const { runID, action } = input as { runID: string; action: "cancel" | "pause" | "resume" }
@@ -182,12 +217,36 @@ export default Plugin.define({
       saved: async () => {
         return { workflows: await catalog.list() }
       },
+      update: async (input, context) => {
+        const { action, version } = (input ?? {}) as { action?: "status" | "check" | "apply" | "dismiss"; version?: string }
+        try {
+          if (action === "check") return { ok: true, update: await updateManager.check({ force: true }) }
+          if (action === "apply") return { ok: true, update: await updateManager.apply() }
+          if (action === "dismiss") return { ok: true, update: await updateManager.dismiss(version) }
+          return { ok: true, update: updateManager.info() }
+        } catch (error) {
+          if (error instanceof UpdateError) {
+            const code = error.code === "disabled" ? "unavailable" : error.code
+            return context.error(code, error.message, { message: error.message })
+          }
+          throw error
+        }
+      },
     })
     disposeRpc = () => rpcRegistration.dispose()
     emitWorkflowChanged = (run, kind) => {
       void rpcRegistration.events
         .emit("changed", { runID: run.id, sessionID: run.sessionID, kind })
         .catch((error: unknown) => log("failed to emit workflow change event", { error: errorMessage(error) }))
+    }
+    emitWorkflowUpdateChanged = (info) => {
+      void rpcRegistration.events
+        .emit("changed", {
+          kind: "update",
+          status: info.status,
+          ...(info.latest ? { version: info.latest } : {}),
+        })
+        .catch((error: unknown) => log("failed to emit update change event", { error: errorMessage(error) }))
     }
 
     await runtime.init()
@@ -208,7 +267,7 @@ export default Plugin.define({
       })
     })
 
-    const workflowTool = buildWorkflowTool({ service, options, directory })
+    const workflowTool = buildWorkflowTool({ service, options, directory, update: updateManager })
     const resultTool = buildWorkflowResultTool(gateway)
     await ctx.tool.transform((editor) => {
       editor.add(workflowTool as never)
@@ -276,7 +335,16 @@ export default Plugin.define({
       }
     })
 
+    updateManager.start()
+
     return async () => {
+      emitWorkflowUpdateChanged = undefined
+      try {
+        await updateManager.stop()
+      } catch (error) {
+        log("failed to stop update manager cleanly", { error: errorMessage(error) })
+      }
+      updater = undefined
       try {
         await runtime.stop()
       } catch (error) {

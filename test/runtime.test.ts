@@ -88,6 +88,70 @@ return { steps: plan.steps, done, recalled: knowledge.recall("answer") }
   }
 })
 
+test("tracks live and final per-agent tokens and cost, aggregates run totals and reuses usage on replay", async () => {
+  const ctx = await createTestContext()
+  try {
+    const usageA = {
+      tokens: { input: 100, output: 50, reasoning: 10, cacheRead: 20, cacheWrite: 5 },
+      cost: 0.01,
+    }
+    const usageB = {
+      tokens: { input: 200, output: 100, reasoning: 20, cacheRead: 30, cacheWrite: 10 },
+      cost: 0.02,
+    }
+    let phase = 1
+    ctx.gateway.handler = async (request) => {
+      if (request.label === "a") {
+        request.onUsage?.(usageA)
+        assert.equal(ctx.runtime.snapshots({ runID: request.runID })[0]?.agents[0]?.cost, 0.01)
+        return { childSessionID: "ses_a", text: "ok-a", attempts: 1, usage: usageA }
+      }
+      if (phase === 1) throw new WorkflowAgentError("b failed")
+      request.onUsage?.(usageB)
+      return { childSessionID: "ses_b", text: "ok-b", attempts: 1, usage: usageB }
+    }
+    const source = `export const meta = { name: "billing", description: "Billing test", learning: false }
+const a = await agent("A", { label: "a" })
+const b = await agent("B", { label: "b" })
+return { a, b }
+`
+    const run = await startScript(ctx, source)
+    const failed = await ctx.runtime.waitForRun(run.id)
+    assert.equal(failed.status, "failed")
+    assert.equal(failed.resumable, true)
+    assert.ok(ctx.changes.some((change) => change.kind === "agent.usage"))
+    const failedSnapshot = ctx.runtime.snapshots({ runID: run.id })[0]!
+    assert.deepEqual(failedSnapshot.agents[0]?.tokens, usageA.tokens)
+    assert.equal(failedSnapshot.agents[0]?.cost, 0.01)
+    assert.deepEqual(failedSnapshot.tokens, usageA.tokens)
+    assert.equal(failedSnapshot.cost, 0.01)
+    assert.equal(failedSnapshot.agents[1]?.tokens, undefined)
+
+    phase = 2
+    await ctx.runtime.resume(run.id)
+    const finished = await ctx.runtime.waitForRun(run.id)
+    assert.equal(finished.status, "completed")
+    assert.deepEqual(finished.agents.map((agent) => agent.replayed ?? false), [true, false])
+    assert.deepEqual(finished.agents[0]?.tokens, usageA.tokens)
+    assert.equal(finished.agents[0]?.cost, 0.01)
+    assert.deepEqual(finished.agents[1]?.tokens, usageB.tokens)
+    assert.equal(finished.agents[1]?.cost, 0.02)
+    assert.deepEqual(finished.tokens, {
+      input: 300,
+      output: 150,
+      reasoning: 30,
+      cacheRead: 50,
+      cacheWrite: 15,
+    })
+    assert.ok(Math.abs((finished.cost ?? 0) - 0.03) < 1e-9)
+    const snapshot = ctx.runtime.snapshots({ runID: run.id })[0]!
+    assert.deepEqual(snapshot.tokens, finished.tokens)
+    assert.ok(Math.abs((snapshot.cost ?? 0) - 0.03) < 1e-9)
+  } finally {
+    await ctx.cleanup()
+  }
+})
+
 test("parallel() fans out concurrently, preserves order and enforces maxConcurrentAgents", async () => {
   const ctx = await createTestContext({ options: { maxConcurrentAgents: 2 } })
   try {

@@ -7,6 +7,7 @@ import { formatDuration, oneLine, truncateText } from "./json.ts"
 import { summarizeRun } from "./knowledge.ts"
 import { agentOutputSchemaHint } from "./script.ts"
 import type { JsonSchema } from "./schema.ts"
+import { formatTokensFull, formatUsageCompact, formatUsageFull, formatUsd, totalTokens } from "./usage.ts"
 
 export const WORKFLOW_RESULT_TOOL = "workflow_result"
 export const WORKFLOW_TOOL = "workflow"
@@ -130,6 +131,17 @@ export function formatBackgroundResult(run: WorkflowRunState, maxChars: number):
     lines.push(`Duration: ${formatDuration(end - run.startedAt)}`)
   }
   lines.push(`Sections: ${run.sections.length}, agents: ${run.agents.length}`)
+  const hasTotals = (run.tokens && totalTokens(run.tokens) > 0) || (run.cost ?? 0) > 0
+  if (hasTotals) {
+    lines.push(
+      `Usage: ${[
+        totalTokens(run.tokens) > 0 ? `${formatTokensFull(totalTokens(run.tokens))} tokens` : "",
+        (run.cost ?? 0) > 0 ? formatUsd(run.cost ?? 0) : "",
+      ]
+        .filter(Boolean)
+        .join(" · ")}`,
+    )
+  }
   if (run.learning.lessonsAdded > 0) {
     lines.push(`Learned: ${run.learning.lessonsAdded} new lesson(s) saved.`)
   }
@@ -144,6 +156,23 @@ export function formatBackgroundResult(run: WorkflowRunState, maxChars: number):
     lines.push(
       `- ${section.title}${section.iteration > 1 ? ` (round ${section.iteration})` : ""}: ${section.status} — ${section.summary ?? `${section.agentIds.length} agent(s)`}`,
     )
+  }
+  const usagedAgents = run.agents.filter((agent) => {
+    const summary = formatUsageCompact({ tokens: agent.tokens, cost: agent.cost })
+    return summary.length > 0
+  })
+  if (usagedAgents.length > 0 || hasTotals) {
+    lines.push("")
+    lines.push("## Usage")
+    if (hasTotals) {
+      lines.push(`Total: ${formatUsageFull({ tokens: run.tokens, cost: run.cost })}`)
+    }
+    for (const agent of usagedAgents) {
+      const usage = formatUsageCompact({ tokens: agent.tokens, cost: agent.cost })
+      lines.push(
+        `- [${agent.sectionTitle}${agent.sectionIteration > 1 ? ` #${agent.sectionIteration}` : ""} / ${agent.label}] ${agent.agent}${agent.replayed ? " (replayed)" : ""}: ${usage}`,
+      )
+    }
   }
   if (run.result !== undefined) {
     lines.push("")
@@ -179,5 +208,7 @@ export function workflowStatusSummary(run: WorkflowRunState): string {
   const parts = [`${run.name}: ${run.status}`, `${completed}/${run.sections.length} sections`]
   if (activeSection) parts.push(`now: ${activeSection.title}${activeSection.iteration > 1 ? ` #${activeSection.iteration}` : ""}`)
   if (runningAgents > 0) parts.push(`${runningAgents} agent(s) running`)
+  const usage = formatUsageCompact({ tokens: run.tokens, cost: run.cost })
+  if (usage) parts.push(usage)
   return parts.join(" · ")
 }

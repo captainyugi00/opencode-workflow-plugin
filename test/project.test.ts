@@ -4,6 +4,7 @@ import { access, readFile } from "node:fs/promises"
 import { fileURLToPath } from "node:url"
 import path from "node:path"
 import { formatBackgroundResult } from "../src/prompt.ts"
+import { isValidVersion } from "../src/update/semver.ts"
 import type { WorkflowRunState } from "../src/types.ts"
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
@@ -35,6 +36,21 @@ test("package exports and documented files exist", async () => {
   }
   assert.ok(manifest.files.includes("workflows"))
   assert.ok(manifest.files.includes("gui"))
+})
+
+test("package, lockfile and Desktop manifest versions stay in sync", async () => {
+  const manifest = JSON.parse(await readFile(path.join(root, "package.json"), "utf8")) as { version: string }
+  const lock = JSON.parse(await readFile(path.join(root, "package-lock.json"), "utf8")) as {
+    version: string
+    packages: Record<string, { version?: string }>
+  }
+  const toml = await readFile(path.join(root, "gui/plugin.toml"), "utf8")
+  const match = /^\s*version\s*=\s*"([^"]+)"/m.exec(toml)
+  assert.ok(match, "gui/plugin.toml must declare a version")
+  assert.equal(isValidVersion(manifest.version), true, "package.json version must be valid semver")
+  assert.equal(match[1], manifest.version)
+  assert.equal(lock.version, manifest.version)
+  assert.equal(lock.packages[""]?.version, manifest.version)
 })
 
 test("skill copies stay in sync", async () => {
@@ -105,6 +121,90 @@ test("background reports keep their envelope even when truncated", () => {
   assert.match(report, /Workflow: demo — Demo workflow/)
   assert.match(report, /Learned: 2 new lesson/)
   assert.match(report, /## Section summary/)
+})
+
+test("background reports include total and per-agent tokens and cost", () => {
+  const run: WorkflowRunState = {
+    id: "wf_usage",
+    name: "billing",
+    description: "Usage report",
+    sessionID: "ses_parent",
+    directory: "/repo",
+    status: "completed",
+    createdAt: 1,
+    startedAt: 2,
+    finishedAt: 12,
+    meta: {
+      name: "billing",
+      description: "Usage report",
+      sections: ["Work"],
+      tags: [],
+      learning: { enabled: false, reflect: false, maxLessons: 30 },
+      limits: {},
+      raw: {},
+    },
+    script: "",
+    scriptHash: "hash",
+    defaultAgent: "workflow-worker",
+    limits: { maxConcurrentAgents: 2, maxAgents: 10 },
+    sections: [{ id: "s1", index: 0, title: "Work", iteration: 1, status: "completed", startedAt: 2, finishedAt: 10, agentIds: ["a1", "a2"], summary: "2 agents" }],
+    agents: [
+      {
+        id: "a1",
+        index: 0,
+        seq: 1,
+        label: "scout",
+        sectionId: "s1",
+        sectionIndex: 0,
+        sectionTitle: "Work",
+        sectionIteration: 1,
+        agent: "workflow-worker",
+        status: "completed",
+        promptPreview: "Scout",
+        structured: false,
+        attempts: 1,
+        startedAt: 2,
+        finishedAt: 6,
+        tokens: { input: 1000, output: 300, reasoning: 100, cacheRead: 80, cacheWrite: 20 },
+        cost: 0.02,
+      },
+      {
+        id: "a2",
+        index: 1,
+        seq: 2,
+        label: "fixer",
+        sectionId: "s1",
+        sectionIndex: 0,
+        sectionTitle: "Work",
+        sectionIteration: 1,
+        agent: "workflow-worker",
+        status: "completed",
+        promptPreview: "Fix",
+        structured: false,
+        attempts: 1,
+        startedAt: 6,
+        finishedAt: 10,
+        tokens: { input: 500, output: 200, reasoning: 50, cacheRead: 50, cacheWrite: 0 },
+        cost: 0.01,
+      },
+    ],
+    knowledge: [],
+    logs: [],
+    journal: {},
+    result: "done",
+    tokens: { input: 1500, output: 500, reasoning: 150, cacheRead: 130, cacheWrite: 20 },
+    cost: 0.03,
+    usage: { agentCalls: 2, executedAgents: 2, replayedAgents: 0, failedAgents: 0, skippedAgents: 0 },
+    learning: { reflected: false, lessonsAdded: 0 },
+    attempt: 1,
+    resumable: false,
+  }
+  const report = formatBackgroundResult(run, 8000)
+  assert.match(report, /Usage: 2,300 tokens · \$0\.03/)
+  assert.match(report, /## Usage\nTotal: 2,300 tokens \(in 1,500 · out 500 · reasoning 150 · cache read 130 · cache write 20\) · \$0\.03/)
+  assert.match(report, /- \[Work \/ scout\] workflow-worker: 1\.5k tokens · \$0\.02/)
+  assert.match(report, /- \[Work \/ fixer\] workflow-worker: 800 tokens · \$0\.01/)
+  assert.ok(report.indexOf("## Usage") < report.indexOf("## Result"))
 })
 
 test("failed reports include resume hint when resumable", () => {
