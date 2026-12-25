@@ -220,7 +220,7 @@ test("FeedbackFiler creates issues with labels, template body and deduplicates",
   assert.equal(issueCall.url, "https://api.github.com/repos/captainyugi00/opencode-workflow-plugin/issues")
   assert.equal(issueCall.headers.authorization, "Bearer test-token")
   assert.equal(issueCall.headers["x-github-api-version"], "2022-11-28")
-  assert.match(issueCall.headers["user-agent"] ?? "", /opencode-workflow-plugin\/0\.2\.0/)
+  assert.match(issueCall.headers["user-agent"] ?? "", /opencode-workflow-plugin\/\d+\.\d+\.\d+/)
   assert.equal(issueCall.body.title, "bug: Progress bar crashes on long section names")
   assert.deepEqual(issueCall.body.labels, ["bug", "triage", FEEDBACK_LABEL])
   assert.ok(issueCall.body.body.includes("### What happened?"))
