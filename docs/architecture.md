@@ -18,13 +18,18 @@ This document explains how the plugin is put together and why key decisions were
 | `src/prompt.ts` | Prompt framing for agents, reflection prompt, worker system prompt, background report formatting, system guidance. |
 | `src/tools.ts` | Agent-facing `workflow` and `workflow_result` tools (actions, summaries, validation, metadata). |
 | `src/guide.ts` | Authoring reference returned by `workflow({action:"guide"})`. |
-| `src/rpc.ts` | RPC contract (id `workflows`): `snapshot`, `control`, `memory`, `saved`, event `changed`. |
+| `src/rpc.ts` | RPC contract (id `workflows`): `snapshot`, `control`, `memory`, `saved`, `update`, event `changed`. |
+| `src/version.ts` | Package version read from `package.json` (single source of truth) and package root path. |
+| `src/update/manager.ts` | GitHub release updater: periodic checks, semantic version comparison, managed-install detection, single-flight lock, archive download/validation, atomic file replacement, rollback, persisted update state, `justUpdated` handoff. |
+| `src/update/semver.ts` | Dependency-free SemVer parser/comparator and tag normalization. |
+| `src/update/tar.ts` | Dependency-free `.tar.gz` reader/extractor with pax/GNU long-name support, path-traversal rejection and size/count limits. |
 | `src/index.ts` + `src/rpc.ts` + `src/tools.ts` | Server part export (`.` in package exports). |
-| `src/tui/index.tsx` | TUI part (`./tui`): session panel `workflows`, `/workflows` command, keyboard controls, RPC event subscription and polling fallback. |
-| `gui/` | Desktop GUI part (`./gui-experimental`): `plugin.toml`, `init.js` state/RPC/ownership, `view.js` panel + composer pill popover, `format.js` pure helpers, `icons/workflow.svg`. |
+| `src/tui/index.tsx` | TUI part (`./tui`): session panel `workflows`, `/workflows` command, keyboard controls, update banner/actions, RPC event subscription and polling fallback. |
+| `gui/` | Desktop GUI part (`./gui-experimental`): `plugin.toml`, `init.js` state/RPC/ownership/commands, `view.js` panel + composer pill popover, `format.js` pure helpers, `icons/workflow.svg`. |
 | `workflows/bug-hunt.js` | Bundled example/utility workflow. |
 | `skills/workflows/SKILL.md` | Authoring skill (also copied to `.opencode/skills/workflows/SKILL.md` so OpenCode sessions in this repo discover it). |
-| `test/` | Node test runner unit tests: engine with fake gateway, gateway with fake OpenCode host, script compiler, schema validator, memory/knowledge, catalog/service/tools, bug-hunt simulation, GUI formatting. |
+| `scripts/` | Release maintenance: `set-version.mjs` (sync package/lock/plugin.toml), `verify-version.mjs` (CI/tag gate), `release-notes.mjs` (CHANGELOG extraction), `install-global.mjs` (one-time managed-install migration). |
+| `test/` | Node test runner unit tests: engine with fake gateway, gateway with fake OpenCode host, script compiler, schema validator, memory/knowledge, catalog/service/tools, bug-hunt simulation, GUI formatting, update semver/tar/manager, package/version checks. |
 
 No runtime dependencies are needed beyond Node built-ins and the modules OpenCode provides to plugins (`@opencode/plugin`, `@opencode/plugin/rpc`, `@opencode/plugin/tui`).
 
@@ -50,7 +55,9 @@ flowchart TB
   RT --> Mem
   RT --> Files
   Plugin -- RPC events --> UI
-  UI -- RPC snapshot/control --> Plugin
+  UI -- RPC snapshot/control/update --> Plugin
+  Plugin -- check/download GitHub Releases --> GH[(GitHub)]
+  Plugin -- atomic file replace --> Install[(managed install dir)]
 ```
 
 ### Engine (`src/runtime.ts`)
@@ -142,31 +149,61 @@ One JSON document per workflow name (`slugifyFileName`) under `<project>/.openco
 Setup order:
 
 1. Resolve options (`resolveOptions`), create memory store, catalog (`resolveProjectWorkflowsDir`, `resolveGlobalWorkflowsDir`, `resolveMemoryDir`), gateway and start its event listener.
-2. Create runtime (`RunStore` wrapper paginates `ctx.storage.scan` until `next` is empty), service, register RPC handlers. `onChanged` bumps the runtime revision (used as snapshot version) and emits the RPC `changed` event; `onNotify` delivers the `<background-result kind="workflow">` synthetic message to the calling session.
-3. `runtime.init()` to load/reconcile stored runs.
-4. Register/update the `workflow-worker` subagent (`mode: "subagent"`, system prompt, color `#7c8cff`, permission deny `workflow` tool appended to the default ruleset so last-match-wins blocks recursive workflows; user-defined permissions for other tools are preserved).
-5. Register `workflow` and `workflow_result` tools with `codemode: false`.
-6. Register the `/workflow` command: parses `<name> [json args]`, starts the run via the service, records a non-waking synthetic start notice.
-7. Register the `context` session hook (hide `workflow_result` for non-structured sessions, append guidance to primary agents' prompts). Primary agents are determined from the agents list at setup; subagents (`general`, `explore`, `workflow-worker`, etc.) do not get the guidance.
-8. Cleanup: stop runtime, stop gateway, dispose RPC, flush memory.
+2. Create runtime (`RunStore` wrapper paginates `ctx.storage.scan` until `next` is empty), service, register RPC handlers. `onChanged` bumps the runtime revision (used as snapshot version), emits the RPC `changed` event and notifies the update manager so deferred auto-updates run once idle; `onNotify` delivers the `<background-result kind="workflow">` synthetic message to the calling session.
+3. Create `UpdateManager` (`PLUGIN_VERSION`, `PLUGIN_ROOT`, managed/state dirs, auto-update options, busy callback over active runs, `onChanged` emitting `changed { kind:"update" }`) and `await updateManager.init()`. Snapshot responses include `plugin` metadata and `update` info; RPC `update` maps `UpdateError` codes (`not_managed`, `busy`, `unavailable`, `lock`, `failed`) to RPC errors.
+4. `runtime.init()` to load/reconcile stored runs.
+5. Register/update the `workflow-worker` subagent (`mode: "subagent"`, system prompt, color `#7c8cff`, permission deny `workflow` tool appended to the default ruleset so last-match-wins blocks recursive workflows; user-defined permissions for other tools are preserved).
+6. Register `workflow` and `workflow_result` tools with `codemode: false`; the `workflow` tool receives the update controller for `action:"update"`.
+7. Register the `/workflow` command: parses `<name> [json args]`, starts the run via the service, records a non-waking synthetic start notice.
+8. Register the `context` session hook (hide `workflow_result` for non-structured sessions, append guidance to primary agents' prompts). Primary agents are determined from the agents list at setup; subagents (`general`, `explore`, `workflow-worker`, etc.) do not get the guidance.
+9. `updateManager.start()` schedules the first release check (~3 s, unref'd timer) and periodic checks when `autoUpdate` is true.
+10. Cleanup: stop update manager first (prevents auto-apply during shutdown, aborts in-flight checks/downloads), stop runtime, stop gateway, dispose RPC, flush memory.
+
+### Usage and cost tracking (`src/usage.ts`, `src/gateway.ts`, `src/runtime.ts`)
+
+- OpenCode exposes cumulative session tokens/cost in `session.get` (`SessionInfo.cost`, `SessionInfo.tokens`) and pushes `session.usage.updated` events; assistant messages also carry per-step `tokens`/`cost`.
+- `OpenCodeGateway` subscribes to `session.usage.updated` alongside terminal execution events. Each active child maps events to its `AgentRunRequest.onUsage(usage)` callback; a 1.25 s poll during `waitSettled` calls `session.get` as a fallback when events are missed. On settle (success or error) the gateway reads session totals (falling back to summing assistant messages) and reports them before the result resolves. `AgentRunResult.usage` carries the final values.
+- `src/usage.ts` normalizes nested/flat token shapes (`input`, `output`, `reasoning`, `cacheRead`, `cacheWrite`) and cost, aggregates totals, and formats values consistently: compact tokens (`18.4k`, `843k`, `1.5M`), full comma-separated counts, and USD prices (2 decimals, 4 for sub-cent amounts).
+- The runtime stores `tokens`/`cost` on `WorkflowAgentState` and aggregates run-level `tokens`/`cost` in `WorkflowRunState`/`WorkflowRunSnapshot`. Live `onUsage` updates emit `agent.usage` change events but do not persist on every step; completion/failure/cancellation persists the final totals. Journal entries store the original call's usage so replaying a resumed run restores its cost/tokens without double-billing or losing them. Resuming clears stale totals until replay/execution rebuilds them.
+- UI: Desktop agent rows show compact tokens + price with a full breakdown tooltip; run headers and composer pill facts show run totals; TUI agent rows and run meta show the same compact tokens + price. The background report adds `Usage: <tokens> · <cost>` near the header and a `## Usage` section (Total breakdown + one line per agent) before the Result section so truncation preserves it; `workflow({action:"status"})` and `workflow({action:"status", runID})` include the same usage info.
+
+## Updates and versioning
+
+### Versioning and releases
+
+- `package.json` is the source of truth; `src/version.ts` reads it at module load (`PLUGIN_VERSION`, `PLUGIN_ROOT`). `package-lock.json` and `gui/plugin.toml` must match, enforced by `npm test` and `scripts/verify-version.mjs`. `scripts/set-version.mjs` updates all three.
+- Versions follow SemVer. A release is a `vX.Y.Z` tag matching `package.json`; `.github/workflows/release.yml` verifies sync/tag, runs checks/tests, extracts the matching `CHANGELOG.md` section with `scripts/release-notes.mjs` and creates the GitHub Release. The tag's source archive is what the updater installs.
+
+### Update manager (`src/update/manager.ts`)
+
+State is persisted to `<data>/opencode/plugin-updates/opencode-workflow-plugin/state.json` (outside the replaceable plugin directory) and contains last check/release metadata, `dismissedVersion`, installed/previous versions, `pendingReload` and `lastUpdate`.
+
+- **Modes**: `managed` when the realpath of `PLUGIN_ROOT` equals the managed directory (`<data>/opencode/plugins/opencode-workflow-plugin`, overridable with `OPENCODE_WORKFLOWS_INSTALL_DIR`); `checkout` when the root contains `.git`; otherwise `external` (e.g. OpenCode's package cache). Only `managed` installs may apply updates.
+- **Check**: `GET https://api.github.com/repos/captainyugi00/opencode-workflow-plugin/releases/latest` with ETag/If-None-Match caching, timeout, User-Agent, draft/prerelease guard and semantic tag validation. 404 means no release is published yet (not an error). If the REST API is rate-limited/unavailable, the manager falls back to `GET https://github.com/captainyugi00/opencode-workflow-plugin/releases/latest` and parses the `/releases/tag/<tag>` redirect (no API quota, no release notes); rate-limit failures persist `lastError` and surface `status:"error"` only when both paths fail.
+- **Schedule**: `start()` runs a first check after ~3 s and repeats every `updateCheckIntervalHours` (unref'd timers); scheduled checks auto-apply when `autoUpdate` is true, mode is managed, the release is not dismissed and no workflow is active. If busy, the manager remembers the pending version and `notifyActivity` (called on run changes) schedules the install after runs finish. Manual RPC/tool checks do not auto-apply.
+- **Apply**: single-flight promise; lock file with `wx` + stale-lock recovery; busy guard; archive URL `https://github.com/<repo>/archive/refs/tags/<tag>.tar.gz`; download timeout and size cap; `extractTarGz` with strip-1, traversal rejection, symlink skipping, file/byte limits; verify required files and `package.json`/`gui/plugin.toml` equal the target version; recursive backup (excluding `node_modules`/`.git`); `mirrorTree` writes each file via temp + rename and prunes stale entries; on any failure the backup is mirrored back and an error is returned; on success state records `installedVersion`, `previousVersion`, `installedAt`, `pendingReload`, `lastUpdate`.
+- **Reload handoff**: replacing files in a local plugin directory triggers OpenCode's source watcher, which re-imports the plugin. The new generation's `init()` sees `pendingReload && installedVersion === currentVersion`, clears `pendingReload` and exposes in-memory `justUpdated {from,to,at}` for 15 minutes so UI toasts confirm the update once. Until that reload, the old generation reports `status:"installed"` and `available:false` (UI shows reloading/restart hint).
+- **Dismissal**: `dismiss(version)` stores `dismissedVersion`; a newer release clears it; a manual `force` check clears dismissal for the same version.
 
 ## UI integration
 
 ### TUI (`src/tui/index.tsx`)
 
 - `Plugin.define({ id: "opencode.workflows.tui", setup })`.
-- Registers a `session.panel` slot contribution rendering `<WorkflowPanel>` when `panel.name === "workflows"`, and a global keymap command `workflows.open` with slash `/workflows`, palette entry and suggested flag. The command toggles the panel for the routed session.
-- `WorkflowPanel` subscribes to the RPC `changed` event (`rpc.events.on("changed")`), `server.connected` for reconnects, and a 3 s poll fallback. It calls `rpc.snapshot({sessionID}, {location:{directory}})`; directory comes from the session location or plugin location.
-- Shows run list with selection, selected run details (description, progress, sections with per-agent rows, shared knowledge, learning, error/result/log), and footer hints. Clicking an agent navigates to its child session (`context.ui.router.navigate`). Keys while focused: `r` refresh, `left/right` select run, `p` pause/resume, `x` cancel active or resume resumable, `escape` close. RPC errors are surfaced as toasts.
-- TUI commands are defined in `context.keymap.layer`, enabled reactively when `panel.focused`.
+- Registers a `session.panel` slot contribution rendering `<WorkflowPanel>` when `panel.name === "workflows"`, plus global palette commands: `Workflows: Open panel` (`/workflows`), `Workflows: Check for updates`, `Workflows: Install update`.
+- `WorkflowPanel` follows OpenCode's docked panel conventions (diff viewer): panel background `theme.background.raised.base` (or `base` fullscreen), header with `theme.text.action.secondary.base` bold title, muted counts/version, no heavy chrome; cards use `theme.background.raised.high` when docked; footer on `theme.background.base` with colored shortcut keys + muted labels.
+- It subscribes to RPC `changed`, `server.connected`, and a 3 s poll fallback; requests `snapshot`; shows update banner/status, run selector rows, selected run card (status, progress meta, sections with agent rows, shared knowledge, retrospective, error, result, log), click-to-open agent sessions, and keyboard controls (`←/→`, `p`, `x`, `r`, `c` check, `u` update when installable, `d` dismiss, `Esc`).
+- Update RPC responses and `justUpdated` trigger one-time toasts (module-level dedupe per version/timestamp) and refresh the snapshot.
 
 ### Desktop GUI (`gui/`)
 
 - `plugin.toml` declares id `workflows`, contract `1.22`, entry `init.js`, capability `server-rpc`, custom icon `icons/workflow.svg`.
 - `init.js` caches snapshots per session; `loadSession` calls `Server.RpcAsync("workflows","snapshot",{sessionID},{directory})`, unwraps `{output}` (or `{data:{output}}`/direct), compares a JSON signature to avoid redundant redraws, and bumps a signal. Subscriptions: `Sessions.RoutedChanged`, `Server.Connected`, `Server.OnEvent("rpc.workflows.changed")` (80 ms debounce), plus a `task.wait(2.5)` polling loop. No timers leak: `ctx.Disposing` cancels debounce and clears `Sessions.SetOwner` marks.
-- `Sessions.SetOwner(childSessionId, {badge:"workflow", hideFromList:true})` marks each workflow child session; they still appear in the subagents activity capsule/popover (which reads running descendants and displays title/agent) and can be opened from the Workflows panel via `Tabs.Open`.
-- Contributions: `AddPanel` (side panel `workflows`, loads on focus, renders via `view.js`), `AddComposerPill` (visible while a run is active or finished within 15 minutes; popover with per-run progress and Pause/Resume/Cancel/Open panel actions), `AddCommand` (`Workflows: Open panel`, `mod+shift+w`, slash `/workflows`, requires session).
-- `view.js` renders with semantic tokens only (`surface-1`, `text-strong`, `text-weak`, `status-success/warning/danger`, etc.), wraps output in `view.Memo` keyed by session/version/width/focus, and uses `scrollY` regions rather than building huge trees.
+- Update actions call RPC `update` (`check`/`apply`/`dismiss`), update cached snapshot/global update state, announce toasts once per version/`justUpdated` timestamp, and expose command palette entries `Workflows: Check for updates` and `Workflows: Install update`. `Links.Open` opens release notes.
+- `Sessions.SetOwner(childSessionId, {badge:"workflow", hideFromList:true})` marks each workflow child session; they still appear in the subagents activity capsule/popover (running descendants) and can be opened from the Workflows panel via `Tabs.Open`.
+- Contributions: `AddPanel` (side panel `workflows`, loads on focus, renders via `view.js`), `AddComposerPill` (run pill while a run is active or finished within 15 minutes; also shows an update/restart pill when an update is active and no run pill takes precedence; popover with run progress/actions, update actions and version footer), `AddCommand` (`Workflows: Open panel` with `mod+shift+w` and `/workflows`, plus update commands).
+- `view.js` renders with semantic tokens only and mirrors OpenCode's native components (Review/Usage/Goal patterns): frozen 13 pt/11 pt text styles, `ui.frame` cards on `bg-base` with 0.5 `border-base` edges, 8 pt radius, `ui.badge`, `ui.progressBar`, `ui.collapsible` details, `ui.iconButton` ghost refresh, centered empty state with icon/title/description, update banner fills (`status-info-bg`, `status-danger-bg`, `status-success-bg`), Goal-style popover with hairline dividers. Render output is wrapped in `view.Memo`; scroll regions use `scrollY`.
+- Pure helpers in `gui/format.js` normalize plugin/update fields, compute banner copy/tone/actions/footer/pill text and format durations/statuses; covered by `test/gui-format.test.ts`.
 
 ## Cross-platform notes
 
@@ -182,7 +219,8 @@ Setup order:
 - Agents run with their own configured agents/permissions; the `workflow-worker` inherits OpenCode's default permission ruleset plus a deny on recursive `workflow` launches. Workflow scripts do not bypass OpenCode's per-tool permission checks or sandboxing.
 - Structured results are validated against the workflow author's JSON Schema before returning; agents cannot inject arbitrary tool results except through the schema. `workflow_result` is removed from contexts where it is not valid.
 - Memory/workflow files are scoped to the project or global OpenCode config directory; workflow names are restricted to safe slugs and file paths are constructed from them without traversal.
-- Persisted run records live in OpenCode's plugin storage for the location; no telemetry or network calls are made by the plugin.
+- Persisted run records live in OpenCode's plugin storage for the location; the only network calls are optional GitHub Releases update checks (`https://api.github.com/.../releases/latest`) and release archive downloads (`https://github.com/.../archive/refs/tags/...tar.gz`) when `autoUpdate` is enabled or a user/agent requests a check/apply. No telemetry is sent.
+- Updater integrity: release archives come only from the fixed repository over HTTPS, are limited in size/file count/bytes, reject absolute/`..` paths and symlinks, must contain `opencode-workflow-plugin` with matching `package.json` and `gui/plugin.toml` versions and required files, are staged outside the plugin directory in the user data root, and are applied with atomic per-file renames + rollback. The updater never executes release scripts (no `npm install`/`postinstall`).
 
 ## Known limitations
 
@@ -191,3 +229,5 @@ Setup order:
 - Resume replays statelessly: non-deterministic prompt content (time, random) invalidates cached calls from the first changed prompt.
 - The quiet-child marker relies on OpenCode 2.6's `codemodeAgent` metadata convention; future OpenCode versions may change this internal mechanism. If the marker is ignored, workflows still work but the parent session may receive extra per-agent subagent notices.
 - GUI contract features used are stable through contract 1.22 (OpenCode Desktop 2.6.7); the GUI plugin API is marked experimental by OpenCode.
+- Self-update only applies to the managed install directory. Git checkouts and OpenCode's package cache are read-only to the updater; `npm run install:global` performs a one-time migration from a checkout to the managed copy. Reload after replacement relies on OpenCode's local-plugin watcher; if it does not fire, the old generation reports `status:"installed"` and asks for a restart.
+- GitHub Releases API is unauthenticated (60 requests/hour/IP); checks are cached with ETags, spaced by `updateCheckIntervalHours` (default 6 h), and fall back to the `github.com/<repo>/releases/latest` redirect when the API is rate-limited. Offline failures surface an error state without affecting workflow execution.

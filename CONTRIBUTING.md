@@ -9,6 +9,7 @@ git clone https://github.com/captainyugi00/opencode-workflow-plugin.git
 cd opencode-workflow-plugin
 npm install
 npm run check   # typecheck (server, TUI, Desktop GUI) + tests
+npm run version:check   # package.json, package-lock.json and gui/plugin.toml versions agree
 ```
 
 See [docs/development.md](docs/development.md) for architecture/testing details and a manual OpenCode integration test recipe.

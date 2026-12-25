@@ -10,6 +10,7 @@
 ```sh
 npm install
 npm run check      # typecheck (server + TUI + Desktop GUI) and all tests
+npm run version:check # package.json / package-lock.json / gui/plugin.toml sync
 npm run typecheck  # tsc for tsconfig.json and tsconfig.gui.json
 npm test           # node --test test/*.test.ts
 npm run test:watch
@@ -26,7 +27,10 @@ Formatting and linting are intentionally minimal (no Prettier/ESLint dependency)
 - **Gateway** (`test/gateway.test.ts`) uses `FakeHost` implementing the OpenCode `GatewayHost` contract: event-driven completion, polling fallback hooks, structured output through `submitStructuredResult`, transcript recovery, repair prompts, agent/model validation, errors, cancellation, timeout and shutdown.
 - **Service/tools/catalog** (`test/service.test.ts`) tests discovery precedence, saving, validation, tool actions and session scoping.
 - **Built-in `bug-hunt`** (`test/bug-hunt.test.ts`) simulates the full multi-round loop, carry-over of unverified fixes, durable fixed-bug memory and reflection.
-- **GUI helpers** (`test/gui-format.test.ts`) cover formatting/status/pill/normalization logic. (`gui/format.js` is CommonJS, while the package is ESM; the test copies it to a `.cjs` temp file.)
+- **GUI helpers** (`test/gui-format.test.ts`) cover formatting/status/pill/normalization logic and update banner/footer/pill copy. (`gui/format.js` is CommonJS, while the package is ESM; the test copies it to a `.cjs` temp file.)
+- **Updates** (`test/update.test.ts`) cover SemVer parsing/precedence, tar.gz extraction (pax headers, GNU long names, ustar prefixes, traversal/symlink rejection, limits), and `UpdateManager` with an injected fake fetch: release checks/ETag caching/404/HTTP errors, managed vs checkout mode detection, dismiss/supersede, busy deferral + scheduled auto-apply, archive version validation, atomic replacement, rollback on tree conflict, preserved `node_modules` and `justUpdated` handoff after reload. No network calls are made by tests.
+- **Usage** (`test/gateway.test.ts`, `test/runtime.test.ts`, `test/project.test.ts`, `test/gui-format.test.ts`): live `session.usage.updated` events, final session totals, assistant-message fallback summing, runtime aggregation/run snapshots/journal replay, report `## Usage` section, and GUI token/USD formatting.
+- **Version sync** (`test/project.test.ts`) asserts `package.json`, `package-lock.json` and `gui/plugin.toml` agree and versions are valid semver.
 
 ### Manual integration test in OpenCode
 
@@ -67,13 +71,13 @@ Formatting and linting are intentionally minimal (no Prettier/ESLint dependency)
    - the child session title is `[smoke] Ping - ping`, its `agent` is `workflow-worker`, and its metadata contains `workflows` and `codemodeAgent` markers;
    - the parent session gets one `synthetic` message with `metadata.source === "workflow"` and a `<background-result kind="workflow">` body, and no per-child `<background-result kind="subagent">` message;
    - a structured workflow (one that uses `workflow_result`) returns validated JSON and later agents see earlier results in their `Shared workflow knowledge` prompt section.
-
-5. TUI: run OpenCode inside a project with the plugin configured and use `/workflows`. Desktop: open the Workflows panel / composer pill (the Desktop app picks up the GUI part from the same plugin entry; enable it when prompted and check `opencode-desktop --plugin-index` if needed).
+5. Update RPC smoke: `POST /api/rpc/workflows/update` with `{"input":{"action":"status"}}` returns `{"output":{"ok":true,"update":{...}}}`; `snapshot` includes `plugin.version`, `plugin.repoUrl` and `update` (`mode` is `managed` when the plugin loads from `<XDG_DATA_HOME>/opencode/plugins/opencode-workflow-plugin`, `checkout` when it contains `.git`). `{"input":{"action":"check"}}` calls GitHub (404/no releases is a clean `up-to-date` state) and `{"input":{"action":"apply"}}` on a non-managed copy returns an `unavailable`/`not_managed` RPC error.
+6. TUI: run OpenCode inside a project with the plugin configured and use `/workflows`. Desktop: open the Workflows panel / composer pill (the Desktop app picks up the GUI part from the same plugin entry; enable it when prompted and check `opencode-desktop --plugin-index` if needed). Verify the panel follows OpenCode styling (header with refresh icon, centered empty state, card layout, footer with version/Check for updates) and, when an older version is installed against a newer GitHub release, the update banner/pill/actions appear and apply.
 
 ## Conventions
 
 - **Commits**: [Conventional Commits](https://www.conventionalcommits.org/) (`feat:`, `fix:`, `docs:`, `test:`, `chore:`, `refactor:`), small focused commits.
-- **Branches / PRs**: branch from `main`, open a PR with the template, ensure CI passes, squash-merge or merge commit. CHANGELOG entries go under `[Unreleased]`.
+- **Branches / PRs**: branch from `main`, open a PR with the template, ensure CI passes, squash-merge or merge commit. CHANGELOG entries go under `[Unreleased]`, then move under the version at release time.
 - **Types & validation**: no third-party runtime dependencies for the server/TUI; add helpers in `src/json.ts`/`src/schema.ts` instead. Use JSON Schema for tool/RPC inputs (validated by OpenCode) and validate manually inside tool handlers when more context is needed.
 - **Errors**: throw `WorkflowError`/`WorkflowScriptError`/`WorkflowAgentError` from runtime/script code; user-facing tool/RPC errors should have actionable messages. Never swallow cancellation (`WorkflowCancelledError`).
 - **Platforms**: use `node:path`/`node:os`/`node:fs/promises`; avoid hard-coded separators, shell commands, or POSIX-only paths. Tests must pass on Windows, macOS and Linux.
@@ -81,7 +85,8 @@ Formatting and linting are intentionally minimal (no Prettier/ESLint dependency)
 
 ## Release checklist
 
-1. Update `CHANGELOG.md` (move `[Unreleased]` entries under the new version with today's date and links) and bump `package.json` version.
-2. Run `npm run check` and `npm pack --dry-run` (inspect included files).
-3. Commit `chore(release): vX.Y.Z`, tag `vX.Y.Z`, push tag, and publish with `npm publish` (requires npm auth).
-4. Create a GitHub release from the tag with the changelog section.
+1. Pick the next [SemVer](https://semver.org/) version. Update `CHANGELOG.md`: move `[Unreleased]` entries under `## [X.Y.Z] - YYYY-MM-DD`.
+2. Run `npm run set-version -- X.Y.Z` (updates `package.json`, `package-lock.json` and `gui/plugin.toml` together), then `npm run version:check`, `npm run check` and `npm run pack:check`.
+3. Commit `chore(release): vX.Y.Z` on a branch/PR, wait for CI on Ubuntu/Windows/macOS, and merge to `main`.
+4. Tag the merge commit and push the tag: `git tag vX.Y.Z && git push origin vX.Y.Z`. The `Release` workflow verifies the tag matches the synchronized versions, runs the checks/tests, extracts the CHANGELOG section and creates the GitHub Release. Managed installs discover that release automatically on their next check (or via **Check for updates**).
+5. Optionally publish to npm from the tag (`npm publish`) once npm auth/trusted publishing is configured; the package exports TS/TSX sources and has no build step.
