@@ -317,6 +317,38 @@ test("gateway reports live usage events and final session tokens and cost", asyn
   }
 })
 
+test("gateway exposes active workflow agent info while running and clears it after", async () => {
+  let seen: ReturnType<OpenCodeGateway["activeAgent"]>
+  const created = await setup(({ sessionID }) => {
+    seen = created.gateway.activeAgent(sessionID)
+    return { text: "ok" }
+  })
+  try {
+    const result = await created.gateway.run(
+      request({
+        label: "contextual",
+        workflowName: "ctx-flow",
+        sectionTitle: "Verify",
+        sectionIteration: 2,
+        agent: "explore",
+        model: "acme/model#fast",
+      }),
+    )
+    assert.equal(result.text, "ok")
+    assert.equal(seen?.runID, "wf_test")
+    assert.equal(seen?.workflowName, "ctx-flow")
+    assert.equal(seen?.sectionTitle, "Verify")
+    assert.equal(seen?.sectionIteration, 2)
+    assert.equal(seen?.label, "contextual")
+    assert.equal(seen?.agent, "explore")
+    assert.equal(seen?.model, "acme/model#fast")
+    assert.equal(seen?.structured, false)
+    assert.equal(created.gateway.activeAgent(result.childSessionID), undefined)
+  } finally {
+    await created.gateway.stop()
+  }
+})
+
 test("gateway falls back to summing assistant message usage when session totals are absent", async () => {
   const { gateway } = await setup(() => ({
     text: "done",

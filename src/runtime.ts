@@ -7,6 +7,7 @@ import type {
   RunStatus,
   WorkflowAgentState,
   WorkflowCostUsage,
+  WorkflowFeedbackRecord,
   WorkflowMemoryDocument,
   WorkflowRunSnapshot,
   WorkflowRunState,
@@ -262,6 +263,14 @@ export function toRunSnapshot(run: WorkflowRunState): WorkflowRunSnapshot {
     usage: { ...run.usage },
     ...(run.tokens ? { tokens: { ...run.tokens } } : {}),
     ...(run.cost === undefined ? {} : { cost: run.cost }),
+    ...(run.feedbacks && run.feedbacks.length > 0
+      ? {
+          feedbacks: run.feedbacks.map((feedback) => ({
+            ...feedback,
+            labels: [...feedback.labels],
+          })),
+        }
+      : {}),
     learning: { ...run.learning },
     limits: { ...run.limits },
     attempt: run.attempt,
@@ -528,6 +537,16 @@ export class WorkflowRuntime {
       return right.createdAt - left.createdAt
     })
     return runs
+  }
+
+  /** Attach a workflow_feedback report from a running agent and notify UI subscribers. */
+  recordFeedback(runID: string, record: WorkflowFeedbackRecord): boolean {
+    const run = this.runs.get(runID)
+    if (!run) return false
+    if (!run.feedbacks) run.feedbacks = []
+    run.feedbacks.push({ ...record, labels: [...record.labels] })
+    this.touch(run, "feedback.recorded")
+    return true
   }
 
   snapshots(filter?: { sessionID?: string; runID?: string }): WorkflowRunSnapshot[] {
@@ -1569,6 +1588,7 @@ function reviveRunState(value: unknown): WorkflowRunState | undefined {
   }
   const base = value as unknown as Partial<WorkflowRunState>
   if (!Array.isArray(base.sections) || !Array.isArray(base.agents) || !Array.isArray(base.knowledge)) return undefined
+  if (base.feedbacks !== undefined && !Array.isArray(base.feedbacks)) base.feedbacks = undefined
   if (!Array.isArray(base.logs)) base.logs = []
   if (!isRecord(base.journal)) base.journal = {}
   if (!isRecord(base.usage)) base.usage = emptyUsage()

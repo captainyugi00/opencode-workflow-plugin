@@ -129,6 +129,19 @@ function describeSnapshotStatus(run: WorkflowRunSnapshot): string {
     lines.push("## Error")
     lines.push(truncateText(run.error, 3000))
   }
+  if (run.feedbacks && run.feedbacks.length > 0) {
+    lines.push("")
+    lines.push(`## Feedback (${run.feedbacks.length})`)
+    for (const feedback of run.feedbacks) {
+      const status =
+        feedback.status === "filed"
+          ? `filed as #${feedback.issueNumber ?? "?"}${feedback.issueUrl ? ` (${feedback.issueUrl})` : ""}`
+          : feedback.status === "deduped"
+            ? `matched existing issue #${feedback.issueNumber ?? "?"}${feedback.issueUrl ? ` (${feedback.issueUrl})` : ""}`
+            : `not filed: ${truncateText(oneLine(feedback.error ?? "unknown error"), 220)}`
+      lines.push(`- [${feedback.kind}] ${truncateText(oneLine(feedback.summary), 160)} — ${status}`)
+    }
+  }
   if (run.result !== undefined) {
     lines.push("")
     lines.push("## Result")

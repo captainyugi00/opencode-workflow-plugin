@@ -39,6 +39,10 @@ const fmt = require(formatCopy) as {
   runUsageLabel: (run: any) => string
   agentUsageLabel: (agent: any) => string
   runUsageDetail: (run: any) => string
+  normalizeFeedback: (value: unknown) => any
+  feedbackSummary: (run: any) => string
+  feedbackStatusLabel: (feedback: any) => string
+  feedbackStatusTone: (feedback: any) => string
   normalizePlugin: (value: unknown) => { name: string; version: string; repoUrl: string } | null
   normalizeUpdate: (value: unknown) => Record<string, any> | null
   showUpdateBanner: (update: Record<string, any> | null | undefined) => boolean
@@ -53,7 +57,7 @@ const fmt = require(formatCopy) as {
   showUpdateInPill: (update: Record<string, any> | null | undefined) => boolean
   normalizeSnapshot: (value: unknown) => {
     version: number
-    runs: Array<{ id: string; sections: unknown[]; tokens?: any; cost?: number; agents?: any[] }>
+    runs: Array<{ id: string; sections: unknown[]; tokens?: any; cost?: number; agents?: any[]; feedbacks?: any[] }>
     plugin?: unknown
     update?: any
   }
@@ -194,6 +198,46 @@ test("gui format helpers format token usage and prices like OpenCode", () => {
   assert.equal(fmt.runUsageLabel(run), "120 tokens · $0.01")
   assert.equal(fmt.agentUsageLabel(run.agents?.[0]), "60 tokens · $0.0040")
   assert.match(fmt.runUsageDetail(run), /120 tokens \(in 100 · out 0 · reasoning 0 · cache read 20 · cache write 0\) · \$0\.01/)
+})
+
+test("gui format normalizes agent feedback and summarizes statuses", () => {
+  const filed = fmt.normalizeFeedback({
+    id: "fb_1",
+    kind: "bug",
+    summary: "  Crash on long titles  ",
+    details: "details",
+    status: "filed",
+    issueNumber: 42,
+    issueUrl: "https://github.com/captainyugi00/opencode-workflow-plugin/issues/42",
+    labels: ["bug", "workflow-feedback"],
+  })
+  assert.equal(filed.id, "fb_1")
+  assert.equal(filed.summary, "Crash on long titles")
+  assert.deepEqual(filed.labels, ["bug", "workflow-feedback"])
+  assert.equal(
+    fmt.feedbackStatusLabel(filed),
+    "Filed as issue #42 — https://github.com/captainyugi00/opencode-workflow-plugin/issues/42",
+  )
+  assert.equal(fmt.feedbackStatusTone(filed), "success")
+  const deduped = fmt.normalizeFeedback({ id: "fb_2", kind: "feature", summary: "Idea", status: "deduped", issueNumber: 9, issueUrl: "https://example.test/9" })
+  assert.equal(deduped.kind, "feature")
+  assert.equal(fmt.feedbackStatusLabel(deduped), "Matched existing issue #9 — https://example.test/9")
+  assert.equal(fmt.feedbackStatusTone(deduped), "info")
+  const failed = fmt.normalizeFeedback({ id: "fb_3", kind: "bug", summary: "Broken", status: "failed", error: "HTTP 403" })
+  assert.equal(fmt.feedbackStatusLabel(failed), "Not filed automatically: HTTP 403")
+  assert.equal(fmt.feedbackStatusTone(failed), "danger")
+  assert.equal(fmt.feedbackSummary({ feedbacks: [filed] }), "1 feedback")
+  assert.equal(fmt.feedbackSummary({ feedbacks: [filed, failed] }), "2 feedbacks")
+  assert.equal(fmt.feedbackSummary({}), "")
+  assert.equal(fmt.normalizeFeedback(null), null)
+
+  const snapshot = fmt.normalizeSnapshot({
+    version: 1,
+    runs: [{ id: "wf_fb", status: "completed", feedbacks: [filed, { bogus: true }] }],
+  })
+  const fbRun = snapshot.runs[0]!
+  assert.equal(fbRun.feedbacks?.length, 1)
+  assert.equal(fbRun.feedbacks?.[0].issueNumber, 42)
 })
 
 test("gui format helpers describe update banners, footers and pills", () => {

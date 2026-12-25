@@ -11,6 +11,7 @@ import { formatTokensFull, formatUsageCompact, formatUsageFull, formatUsd, total
 
 export const WORKFLOW_RESULT_TOOL = "workflow_result"
 export const WORKFLOW_TOOL = "workflow"
+export const WORKFLOW_FEEDBACK_TOOL = "workflow_feedback"
 
 /** Short operating note appended to primary agents' system prompts. */
 export const WORKFLOW_GUIDANCE = `## Workflows
@@ -26,7 +27,8 @@ export const WORKFLOW_WORKER_SYSTEM_PROMPT = `You are a workflow worker: a subag
 - Your prompt includes a "Shared workflow knowledge" section from earlier agents in the run. Reuse it instead of re-reading code another agent already inspected, but verify anything your task depends on.
 - Stay inside the scope of your task. Do not launch workflows or subagents of your own unless the task explicitly requires it.
 - Finish with a concise, concrete, evidence-based result: file paths, line numbers, commands and their outcomes, decisions, and remaining uncertainties. Do not pad with summaries of what you plan to do.
-- When your task provides a JSON Schema and asks you to call \`workflow_result\`, call that tool once with your final result (under the \`result\` key). If validation fails, correct the value and call it again. The workflow script only receives the value passed to \`workflow_result\`, not your prose.`
+- When your task provides a JSON Schema and asks you to call \`workflow_result\`, call that tool once with your final result (under the \`result\` key). If validation fails, correct the value and call it again. The workflow script only receives the value passed to \`workflow_result\`, not your prose.
+- If something in the workflow plugin or tooling itself is not working as it should (a plugin bug, tool error, workflow API gap or environment issue), call \`workflow_feedback\` with a concise, specific report (bug or feature) so it is auto-filed as a GitHub issue. Never include secrets, tokens, passwords or private code.`
 
 export interface FrameAgentPromptInput {
   run: WorkflowRunState
@@ -45,6 +47,9 @@ export function frameAgentPrompt(input: FrameAgentPromptInput): string {
   )
   parts.push(
     "Work independently on the task below. Use the tools available to you. Do not ask the user questions; decide with the evidence you can gather.",
+  )
+  parts.push(
+    "If you hit a problem with the workflow plugin or workflow tooling itself, call `workflow_feedback` to report it automatically (bug or feature) without secrets or private code.",
   )
   parts.push("")
   parts.push("## Task")
@@ -142,6 +147,20 @@ export function formatBackgroundResult(run: WorkflowRunState, maxChars: number):
         .join(" · ")}`,
     )
   }
+  if (run.feedbacks && run.feedbacks.length > 0) {
+    const filed = run.feedbacks.filter((entry) => entry.status === "filed").length
+    const matched = run.feedbacks.filter((entry) => entry.status === "deduped").length
+    const failed = run.feedbacks.filter((entry) => entry.status === "failed").length
+    lines.push(
+      `Feedback: ${run.feedbacks.length} report(s) (${[
+        filed > 0 ? `${filed} filed` : "",
+        matched > 0 ? `${matched} matched existing` : "",
+        failed > 0 ? `${failed} not filed` : "",
+      ]
+        .filter(Boolean)
+        .join(", ")})`,
+    )
+  }
   if (run.learning.lessonsAdded > 0) {
     lines.push(`Learned: ${run.learning.lessonsAdded} new lesson(s) saved.`)
   }
@@ -172,6 +191,19 @@ export function formatBackgroundResult(run: WorkflowRunState, maxChars: number):
       lines.push(
         `- [${agent.sectionTitle}${agent.sectionIteration > 1 ? ` #${agent.sectionIteration}` : ""} / ${agent.label}] ${agent.agent}${agent.replayed ? " (replayed)" : ""}: ${usage}`,
       )
+    }
+  }
+  if (run.feedbacks && run.feedbacks.length > 0) {
+    lines.push("")
+    lines.push("## Feedback")
+    for (const feedback of run.feedbacks) {
+      const status =
+        feedback.status === "filed"
+          ? `filed as #${feedback.issueNumber ?? "?"}${feedback.issueUrl ? ` (${feedback.issueUrl})` : ""}`
+          : feedback.status === "deduped"
+            ? `matched existing issue #${feedback.issueNumber ?? "?"}${feedback.issueUrl ? ` (${feedback.issueUrl})` : ""}`
+            : `not filed: ${truncateText(oneLine(feedback.error ?? "unknown error"), 220)}`
+      lines.push(`- [${feedback.kind}] ${truncateText(oneLine(feedback.summary), 160)} — ${status}`)
     }
   }
   if (run.result !== undefined) {

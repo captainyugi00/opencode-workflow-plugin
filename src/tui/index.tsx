@@ -107,6 +107,9 @@ function runMeta(run: WorkflowRunSnapshot): string {
     total > 0 ? `${completed}/${total} sections` : "",
     `${run.agents.length} agent${run.agents.length === 1 ? "" : "s"}${runningAgents > 0 ? ` (${runningAgents} running)` : ""}`,
     formatUsageCompact({ tokens: run.tokens, cost: run.cost }),
+    run.feedbacks && run.feedbacks.length > 0
+      ? `${run.feedbacks.length} feedback${run.feedbacks.length === 1 ? "" : "s"}`
+      : "",
     run.attempt > 1 ? `attempt ${run.attempt}` : "",
     run.resumable ? "resumable" : "",
   ]
@@ -614,6 +617,53 @@ function WorkflowPanel(props: { context: Context; panel: PanelInput }) {
                 <text fg={theme.text.muted} paddingLeft={1} wrapMode="word">
                   • {entry.kind === "note" ? `note:${entry.key ?? "?"}` : entry.label ?? entry.key ?? "agent"} — {truncate(entry.summary, 220)}
                 </text>
+              )}
+            </For>
+          </box>
+        </Show>
+
+        <Show when={run.feedbacks && run.feedbacks.length > 0}>
+          <box flexDirection="column" flexShrink={0} marginTop={1}>
+            <text fg={theme.text.base} attributes={TextAttributes.BOLD} wrapMode="none">
+              Feedback · {run.feedbacks?.length ?? 0}
+            </text>
+            <For each={run.feedbacks}>
+              {(feedback) => (
+                <box flexDirection="column" flexShrink={0} paddingLeft={1}>
+                  <box flexDirection="row" gap={1} flexShrink={0}>
+                    <text
+                      fg={
+                        feedback.status === "failed"
+                          ? theme.text.feedback.error.base
+                          : feedback.status === "deduped"
+                            ? theme.text.feedback.info.base
+                            : theme.text.feedback.success.base
+                      }
+                      wrapMode="none"
+                    >
+                      {feedback.status === "failed" ? "✗" : feedback.status === "deduped" ? "↺" : "✓"}
+                    </text>
+                    <text fg={theme.text.base} wrapMode="none">
+                      {`[${feedback.kind}] ${truncate(feedback.summary, 60)}`}
+                    </text>
+                    <Show when={feedback.issueNumber}>
+                      <text fg={theme.text.muted} wrapMode="none">
+                        {`#${feedback.issueNumber}`}
+                      </text>
+                    </Show>
+                  </box>
+                  <text
+                    fg={feedback.status === "failed" ? theme.text.feedback.error.base : theme.text.muted}
+                    paddingLeft={2}
+                    wrapMode="word"
+                  >
+                    {feedback.status === "filed"
+                      ? `Filed as issue #${feedback.issueNumber ?? "?"}${feedback.issueUrl ? ` — ${feedback.issueUrl}` : ""}`
+                      : feedback.status === "deduped"
+                        ? `Matched existing issue #${feedback.issueNumber ?? "?"}${feedback.issueUrl ? ` — ${feedback.issueUrl}` : ""}`
+                        : `Not filed automatically: ${truncate(feedback.error ?? "unknown error", 220)}`}
+                  </text>
+                </box>
               )}
             </For>
           </box>

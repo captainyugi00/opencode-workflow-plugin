@@ -158,6 +158,58 @@ function agentUsageLabel(agent) {
   return formatUsageCompact({ tokens: agent && agent.tokens, cost: agent && agent.cost });
 }
 
+/** @param {any} value */
+function normalizeFeedback(value) {
+  if (!value || typeof value !== "object") return null;
+  const summary = typeof value.summary === "string" ? value.summary.trim() : "";
+  if (!summary) return null;
+  const status = value.status === "filed" || value.status === "deduped" || value.status === "failed" ? value.status : "failed";
+  return {
+    id: typeof value.id === "string" ? value.id : `${value.fingerprint || summary}`,
+    kind: value.kind === "feature" ? "feature" : "bug",
+    summary,
+    details: typeof value.details === "string" ? value.details : "",
+    fingerprint: typeof value.fingerprint === "string" ? value.fingerprint : "",
+    status,
+    title: typeof value.title === "string" ? value.title : summary,
+    labels: Array.isArray(value.labels) ? value.labels.filter((/** @type {any} */ item) => typeof item === "string") : [],
+    issueNumber: typeof value.issueNumber === "number" ? value.issueNumber : undefined,
+    issueUrl: typeof value.issueUrl === "string" ? value.issueUrl : undefined,
+    error: typeof value.error === "string" ? value.error : undefined,
+    sectionTitle: typeof value.sectionTitle === "string" ? value.sectionTitle : "",
+    agentLabel: typeof value.agentLabel === "string" ? value.agentLabel : "",
+    agentType: typeof value.agentType === "string" ? value.agentType : "",
+    createdAt: typeof value.createdAt === "number" ? value.createdAt : 0,
+  };
+}
+
+/** @param {any} run */
+function feedbackSummary(run) {
+  const feedbacks = run && Array.isArray(run.feedbacks) ? run.feedbacks : [];
+  if (feedbacks.length === 0) return "";
+  return `${feedbacks.length} feedback${feedbacks.length === 1 ? "" : "s"}`;
+}
+
+/** @param {any} feedback */
+function feedbackStatusLabel(feedback) {
+  if (!feedback) return "";
+  if (feedback.status === "filed") {
+    return `Filed as issue #${feedback.issueNumber ?? "?"}${feedback.issueUrl ? ` — ${feedback.issueUrl}` : ""}`;
+  }
+  if (feedback.status === "deduped") {
+    return `Matched existing issue #${feedback.issueNumber ?? "?"}${feedback.issueUrl ? ` — ${feedback.issueUrl}` : ""}`;
+  }
+  return `Not filed automatically: ${truncate(feedback.error || "unknown error", 300)}`;
+}
+
+/** @param {any} feedback */
+function feedbackStatusTone(feedback) {
+  if (!feedback) return "neutral";
+  if (feedback.status === "filed") return "success";
+  if (feedback.status === "deduped") return "info";
+  return "danger";
+}
+
 /** @param {any} run */
 function runUsageDetail(run) {
   if (!run || typeof run !== "object") return "";
@@ -437,6 +489,11 @@ function normalizeRun(run) {
     if (typeof agent.cost !== "number" || !Number.isFinite(agent.cost) || agent.cost <= 0) delete next.cost;
     return next;
   });
+  const feedbacks = /** @type {any[]} */ (Array.isArray(run.feedbacks) ? run.feedbacks : [])
+    .map(normalizeFeedback)
+    .filter(Boolean);
+  if (feedbacks.length > 0) normalized.feedbacks = feedbacks;
+  else delete normalized.feedbacks;
   return normalized;
 }
 
@@ -466,6 +523,10 @@ module.exports = {
   runUsageLabel,
   agentUsageLabel,
   runUsageDetail,
+  normalizeFeedback,
+  feedbackSummary,
+  feedbackStatusLabel,
+  feedbackStatusTone,
   normalizePlugin,
   normalizeUpdate,
   showUpdateBanner,

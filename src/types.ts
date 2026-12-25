@@ -139,6 +139,39 @@ export interface JournalEntry {
   cost?: number
 }
 
+export type WorkflowFeedbackKind = "bug" | "feature"
+
+export type WorkflowFeedbackStatus = "filed" | "deduped" | "failed"
+
+/** A report submitted by a running workflow agent and filed as a GitHub issue. */
+export interface WorkflowFeedbackRecord {
+  id: string
+  kind: WorkflowFeedbackKind
+  summary: string
+  details: string
+  expected?: string
+  reproduction?: string
+  evidence?: string
+  area?: string
+  severity?: "low" | "medium" | "high"
+  fingerprint: string
+  status: WorkflowFeedbackStatus
+  title: string
+  labels: string[]
+  issueNumber?: number
+  issueUrl?: string
+  error?: string
+  runID: string
+  workflowName: string
+  sectionTitle: string
+  sectionIteration: number
+  agentLabel: string
+  agentType: string
+  model?: string
+  childSessionID?: string
+  createdAt: number
+}
+
 export interface RunUsage {
   agentCalls: number
   executedAgents: number
@@ -187,6 +220,8 @@ export interface WorkflowRunState {
   tokens?: WorkflowTokenUsage
   /** Aggregated USD cost across all agents (including replayed/retrospective calls). */
   cost?: number
+  /** Feedback reports submitted by agents during this run. */
+  feedbacks?: WorkflowFeedbackRecord[]
   learning: RunLearningState
   /** Number of execution attempts, starting at 1. Resuming increments it. */
   attempt: number
@@ -220,6 +255,7 @@ export interface WorkflowRunSnapshot {
   usage: RunUsage
   tokens?: WorkflowTokenUsage
   cost?: number
+  feedbacks?: WorkflowFeedbackRecord[]
   learning: RunLearningState
   limits: {
     maxConcurrentAgents: number

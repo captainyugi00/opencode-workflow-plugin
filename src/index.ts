@@ -8,11 +8,18 @@ import { WorkflowRuntime, type RunStore } from "./runtime.ts"
 import { WorkflowService } from "./service.ts"
 import { WorkflowsRpc } from "./rpc.ts"
 import { buildWorkflowResultTool, buildWorkflowTool } from "./tools.ts"
-import { formatBackgroundResult, WORKFLOW_GUIDANCE, WORKFLOW_RESULT_TOOL, WORKFLOW_WORKER_SYSTEM_PROMPT } from "./prompt.ts"
+import {
+  formatBackgroundResult,
+  WORKFLOW_FEEDBACK_TOOL,
+  WORKFLOW_GUIDANCE,
+  WORKFLOW_RESULT_TOOL,
+  WORKFLOW_WORKER_SYSTEM_PROMPT,
+} from "./prompt.ts"
 import { WorkflowError, errorMessage } from "./errors.ts"
 import { PLUGIN_ROOT, PLUGIN_VERSION } from "./version.ts"
 import { resolveManagedPluginDir, resolveUpdateStateDir } from "./paths.ts"
 import { UPDATE_REPO, UpdateError, UpdateManager } from "./update/manager.ts"
+import { buildWorkflowFeedbackTool, FeedbackFiler } from "./feedback.ts"
 import type { WorkflowUpdateInfo } from "./types.ts"
 
 function createRunStore(storage: {
@@ -269,9 +276,31 @@ export default Plugin.define({
 
     const workflowTool = buildWorkflowTool({ service, options, directory, update: updateManager })
     const resultTool = buildWorkflowResultTool(gateway)
+    const feedbackFiler = new FeedbackFiler({
+      repo: options.feedbackRepo,
+      enabled: options.feedbackEnabled,
+      log: (message, extra) => log(message, extra),
+    })
+    const surface =
+      process.env.OPENCODE_CLIENT === "desktop"
+        ? "Desktop app"
+        : process.env.OPENCODE_TERMINAL
+          ? "TUI"
+          : "Server"
+    const opencodeVersion = typeof ctx.app?.version === "string" && ctx.app.version ? ctx.app.version : undefined
+    const feedbackTool = buildWorkflowFeedbackTool({
+      activeAgent: (sessionID) => gateway.activeAgent(sessionID),
+      getRun: (runID) => runtime.get(runID),
+      recordFeedback: (runID, record) => runtime.recordFeedback(runID, record),
+      filer: feedbackFiler,
+      options,
+      ...(opencodeVersion === undefined ? {} : { opencodeVersion }),
+      surface,
+    })
     await ctx.tool.transform((editor) => {
       editor.add(workflowTool as never)
       editor.add(resultTool as never)
+      editor.add(feedbackTool as never)
     })
 
     await ctx.command.transform((editor) => {
@@ -329,6 +358,12 @@ export default Plugin.define({
     await ctx.session.hook("context", (event) => {
       if (WORKFLOW_RESULT_TOOL in event.tools && !gateway.isStructuredSession(event.sessionID)) {
         delete event.tools[WORKFLOW_RESULT_TOOL]
+      }
+      if (
+        WORKFLOW_FEEDBACK_TOOL in event.tools &&
+        (!options.feedbackEnabled || gateway.activeAgent(event.sessionID) === undefined)
+      ) {
+        delete event.tools[WORKFLOW_FEEDBACK_TOOL]
       }
       if (options.injectGuidance && primaryAgents.has(event.agent)) {
         event.system.push({ type: "text", text: WORKFLOW_GUIDANCE })

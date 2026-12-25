@@ -126,12 +126,29 @@ interface TerminalWaiter {
 interface ActiveChild {
   sessionID: string
   runID: string
+  workflowName: string
+  sectionTitle: string
+  sectionIteration: number
+  agent: string
+  model?: string
   structured: boolean
   schema?: JsonSchema
   label: string
   accepted?: JsonValue
   usage?: WorkflowCostUsage
   onUsage?: (usage: WorkflowCostUsage) => void
+}
+
+export interface ActiveWorkflowAgent {
+  sessionID: string
+  runID: string
+  workflowName: string
+  sectionTitle: string
+  sectionIteration: number
+  label: string
+  agent: string
+  model?: string
+  structured: boolean
 }
 
 export interface ParsedToolPart {
@@ -435,6 +452,23 @@ export class OpenCodeGateway implements AgentGateway {
     return this.structuredSessions.has(sessionID)
   }
 
+  /** Details of an active workflow child session (used to scope and contextualize workflow_feedback). */
+  activeAgent(sessionID: string): ActiveWorkflowAgent | undefined {
+    const child = this.active.get(sessionID)
+    if (!child) return undefined
+    return {
+      sessionID,
+      runID: child.runID,
+      workflowName: child.workflowName,
+      sectionTitle: child.sectionTitle,
+      sectionIteration: child.sectionIteration,
+      label: child.label,
+      agent: child.agent,
+      ...(child.model === undefined ? {} : { model: child.model }),
+      structured: child.structured,
+    }
+  }
+
   /** Inspect a child session's workflow metadata marker, if any. */
   markerFor(metadata: Readonly<Record<string, unknown>> | undefined): WorkflowChildMarker | undefined {
     const raw = metadata?.[WORKFLOW_METADATA_KEY]
@@ -567,6 +601,11 @@ export class OpenCodeGateway implements AgentGateway {
     const active: ActiveChild = {
       sessionID,
       runID: request.runID,
+      workflowName: request.workflowName,
+      sectionTitle: request.sectionTitle,
+      sectionIteration: request.sectionIteration,
+      agent: request.agent,
+      ...(request.model === undefined ? {} : { model: request.model }),
       structured: request.schema !== undefined,
       ...(request.schema === undefined ? {} : { schema: request.schema }),
       label: request.label,

@@ -39,6 +39,12 @@ export interface WorkflowPluginOptions {
   autoUpdate: boolean
   /** Hours between automatic GitHub release checks (1-168). */
   updateCheckIntervalHours: number
+  /** Let running workflow agents file feedback issues automatically via workflow_feedback. */
+  feedbackEnabled: boolean
+  /** GitHub repository ("owner/repo") that receives workflow_feedback issues. */
+  feedbackRepo: string
+  /** Maximum feedback submissions recorded per workflow run. */
+  feedbackMaxPerRun: number
 }
 
 export const DEFAULT_OPTIONS: WorkflowPluginOptions = {
@@ -58,6 +64,9 @@ export const DEFAULT_OPTIONS: WorkflowPluginOptions = {
   maxReportChars: 24_000,
   autoUpdate: true,
   updateCheckIntervalHours: 6,
+  feedbackEnabled: true,
+  feedbackRepo: "captainyugi00/opencode-workflow-plugin",
+  feedbackMaxPerRun: 5,
 }
 
 function positiveNumber(value: unknown, fallback: number, min: number, max: number): number {
@@ -81,6 +90,12 @@ function stringOption(value: unknown, fallback: string | undefined): string | un
   if (typeof value !== "string") return fallback
   const trimmed = value.trim()
   return trimmed.length > 0 ? trimmed : fallback
+}
+
+function repoOption(value: unknown, fallback: string): string {
+  const candidate = stringOption(value, undefined)
+  if (!candidate || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(candidate)) return fallback
+  return candidate
 }
 
 /** Read plugin options from `opencode.json(c)` / `ctx.options` with safe defaults and bounds. */
@@ -112,5 +127,8 @@ export function resolveOptions(raw: Readonly<Record<string, unknown>> | undefine
       1,
       168,
     ),
+    feedbackEnabled: booleanOption(input.feedbackEnabled, DEFAULT_OPTIONS.feedbackEnabled),
+    feedbackRepo: repoOption(input.feedbackRepo, DEFAULT_OPTIONS.feedbackRepo),
+    feedbackMaxPerRun: positiveInteger(input.feedbackMaxPerRun, DEFAULT_OPTIONS.feedbackMaxPerRun, 0, 20),
   }
 }

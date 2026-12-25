@@ -195,16 +195,40 @@ test("background reports include total and per-agent tokens and cost", () => {
     tokens: { input: 1500, output: 500, reasoning: 150, cacheRead: 130, cacheWrite: 20 },
     cost: 0.03,
     usage: { agentCalls: 2, executedAgents: 2, replayedAgents: 0, failedAgents: 0, skippedAgents: 0 },
+    feedbacks: [
+      {
+        id: "fb_1",
+        kind: "bug",
+        summary: "Progress bar overflows in narrow panel",
+        details: "Truncated label pushes the progress bar off-card.",
+        fingerprint: "0123456789abcdef",
+        status: "filed",
+        title: "bug: Progress bar overflows in narrow panel",
+        labels: ["bug", "triage", "workflow-feedback"],
+        issueNumber: 42,
+        issueUrl: "https://github.com/captainyugi00/opencode-workflow-plugin/issues/42",
+        runID: "wf_usage",
+        workflowName: "billing",
+        sectionTitle: "Work",
+        sectionIteration: 1,
+        agentLabel: "scout",
+        agentType: "workflow-worker",
+        createdAt: 10,
+      },
+    ],
     learning: { reflected: false, lessonsAdded: 0 },
     attempt: 1,
     resumable: false,
   }
   const report = formatBackgroundResult(run, 8000)
   assert.match(report, /Usage: 2,300 tokens · \$0\.03/)
+  assert.match(report, /Feedback: 1 report\(s\) \(1 filed\)/)
   assert.match(report, /## Usage\nTotal: 2,300 tokens \(in 1,500 · out 500 · reasoning 150 · cache read 130 · cache write 20\) · \$0\.03/)
   assert.match(report, /- \[Work \/ scout\] workflow-worker: 1\.5k tokens · \$0\.02/)
   assert.match(report, /- \[Work \/ fixer\] workflow-worker: 800 tokens · \$0\.01/)
-  assert.ok(report.indexOf("## Usage") < report.indexOf("## Result"))
+  assert.match(report, /## Feedback\n- \[bug\] Progress bar overflows in narrow panel — filed as #42 \(https:\/\/github\.com\/captainyugi00\/opencode-workflow-plugin\/issues\/42\)/)
+  assert.ok(report.indexOf("## Usage") < report.indexOf("## Feedback"))
+  assert.ok(report.indexOf("## Feedback") < report.indexOf("## Result"))
 })
 
 test("failed reports include resume hint when resumable", () => {

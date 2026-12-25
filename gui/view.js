@@ -20,6 +20,7 @@ const LINE_MED = Object.freeze({ size: 13, weight: "medium", lineHeight: 16, tra
 const LINE_STRONG = Object.freeze({ ...LINE_MED, color: "text-chrome" });
 const LINE_STRONG_CONTENT = Object.freeze({ ...LINE_MED, color: "text-base" });
 const SMALL = Object.freeze({ size: 12, weight: "regular", lineHeight: 18, tracking: 0 });
+const SMALL_MEDIUM = Object.freeze({ size: 12, weight: "medium", lineHeight: 18, tracking: 0 });
 const SMALL_MUTED = Object.freeze({ ...SMALL, color: "text-muted" });
 const TINY = Object.freeze({ size: 11, weight: "medium", lineHeight: 12, tracking: 0.05, color: "text-muted" });
 const TINY_PLAIN = Object.freeze({ size: 11, weight: "regular", lineHeight: 14, tracking: 0.02, color: "text-faint" });
@@ -348,6 +349,7 @@ function renderRunCard(view, props, deps, run) {
     `${run.agents.length} agent${run.agents.length === 1 ? "" : "s"}${runningAgents > 0 ? ` (${runningAgents} running)` : ""}`,
     run.attempt > 1 ? `attempt ${run.attempt}` : "",
     fmt.runUsageLabel(run),
+    fmt.feedbackSummary(run),
   ]
     .filter(Boolean)
     .join(" · ");
@@ -472,6 +474,62 @@ function renderRunCard(view, props, deps, run) {
           },
         ),
       ]),
+    );
+  }
+
+  if (run.feedbacks && run.feedbacks.length > 0) {
+    const feedbacks = /** @type {any[]} */ (run.feedbacks);
+    details.push(
+      collapsible(view, props, deps, `feedback:${run.id}`, "Feedback", feedbacks.length, feedbacks.map((feedback) => {
+        const tone = fmt.feedbackStatusTone(feedback);
+        const icon = tone === "success" ? "circle-check" : tone === "info" ? "link" : "warning";
+        const color = tone === "success" ? "status-success" : tone === "info" ? "status-info" : "status-danger";
+        const clickable = typeof feedback.issueUrl === "string" && feedback.issueUrl !== "";
+        /** @type {any} */
+        const rowProps = {
+          key: `wf-feedback-${feedback.id}`,
+          w: "full",
+          gap: 2,
+          py: 2,
+          px: 4,
+          radius: 5,
+          ...(clickable
+            ? {
+                cursor: "pointer",
+                hover: "surface-hover",
+                press: "surface-press",
+                hoverGroup: true,
+                role: "button",
+                label: `Open GitHub issue #${feedback.issueNumber ?? ""}`,
+                help: feedback.issueUrl,
+                onPress: view.Handler(() => deps.openRelease(feedback.issueUrl)),
+              }
+            : {}),
+        };
+        return ui.col(rowProps, [
+          ui.row({ w: "full", gap: 6, align: "center", minW: 0 }, [
+            ui.icon(icon, { size: 14, color, shrink: false }),
+            ui.text(`[${feedback.kind}] ${fmt.truncate(feedback.summary, 120)}`, {
+              ...SMALL_MEDIUM,
+              color: "text-base",
+              grow: 1,
+              minW: 0,
+              shrink: true,
+              truncate: true,
+            }),
+            feedback.issueNumber
+              ? ui.text(`#${feedback.issueNumber}`, { ...TINY, color: "text-muted", shrink: false })
+              : null,
+            clickable ? ui.icon("square-arrow-top-right", { size: 14, color: "icon-weak", shrink: false }) : null,
+          ]),
+          ui.text(fmt.feedbackStatusLabel(feedback), {
+            ...SMALL,
+            color: feedback.status === "failed" ? "status-danger" : "text-muted",
+            wrap: true,
+            pl: 20,
+          }),
+        ]);
+      })),
     );
   }
 
@@ -767,6 +825,7 @@ function renderPillRun(view, props, deps, run, now) {
       : fmt.sectionProgress(run),
     `${run.agents.length} agent${run.agents.length === 1 ? "" : "s"}`,
     fmt.runUsageLabel(run),
+    fmt.feedbackSummary(run),
   ]
     .filter(Boolean)
     .join(" · ");
