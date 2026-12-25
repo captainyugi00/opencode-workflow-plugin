@@ -1,6 +1,6 @@
 {
   "name": "opencode-workflow-plugin",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Workflows for OpenCode: script-orchestrated swarms of subagents with sections, shared knowledge, self-improvement, and first-class TUI/Desktop views.",
   "type": "module",
   "license": "MIT",

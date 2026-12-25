@@ -336,9 +336,12 @@ export class UpdateManager {
       this.justUpdated = { from: previous, to: this.config.currentVersion, at }
       this.state.pendingReload = false
       await this.persist()
-    } else if (this.state.installedVersion === this.config.currentVersion && this.state.lastUpdate?.to === this.config.currentVersion) {
-      // Another process may have completed the update and already consumed pendingReload.
-      // Keep no in-memory toast here; this instance loaded the new version normally.
+    } else if (this.state.pendingReload && this.state.installedVersion !== undefined) {
+      // The files on disk were replaced while this module generation stayed cached (for example
+      // a release that only changed version metadata, or the watcher re-ran setup without
+      // re-importing the module). Never re-install the same release in a loop; wait for the
+      // plugin generation to reload or the user to restart OpenCode.
+      this.installedPendingReload = true
     }
     if (this.state.latestVersion && !parseVersion(this.state.latestVersion)) {
       this.state.latestVersion = undefined

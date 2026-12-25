@@ -342,6 +342,20 @@ test("managed install checks GitHub releases, applies atomically and reports jus
     assert.equal(state.previousVersion, "0.1.0")
     assert.equal(state.pendingReload, true)
 
+    // Simulate the plugin directory watcher re-running setup without re-importing the module
+    // (the old generation still reports 0.1.0 while 0.2.0 is already on disk). It must not loop.
+    const stale = new UpdateManager(
+      managedConfig(fixture, scriptedFetch({ release: { status: 500 }, requests: [] }), { currentVersion: "0.1.0" }),
+    )
+    await stale.init()
+    assert.equal(stale.info().status, "installed")
+    assert.equal(stale.info().available, false)
+    assert.equal(stale.info().latest, "0.2.0")
+    const staleApply = await stale.apply()
+    assert.equal(staleApply.status, "installed")
+    assert.equal(script.requests.length, 2, "no second download for the already-installed release")
+    assert.equal(JSON.parse(await readFile(path.join(fixture.stateDir, "state.json"), "utf8")).pendingReload, true)
+
     // Simulate OpenCode reloading the plugin from the replaced files.
     const reloaded = new UpdateManager(
       managedConfig(fixture, scriptedFetch({ release: { status: 500 }, requests: [] }), { currentVersion: "0.2.0" }),

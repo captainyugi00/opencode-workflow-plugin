@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-25
+
+### Fixed
+
+- Prevented managed self-update from re-installing the same release in a loop when OpenCode re-runs plugin setup without re-importing the new module generation (for example a release that changed only version metadata, or a watcher reload that reused cached modules). An old generation that sees `pendingReload` on disk now reports `installed`/reload-required status and waits for reload or restart instead of downloading the release again; a real reload clears `pendingReload` and reports `justUpdated` once.
+
 ## [0.2.0] - 2026-12-25
 
 ### Added
