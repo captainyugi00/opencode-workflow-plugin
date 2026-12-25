@@ -27,6 +27,8 @@ jobs:
           cache: npm
       - name: Install dependencies
         run: npm ci
+      - name: Verify version synchronization
+        run: npm run version:check
       - name: Typecheck (server, TUI, Desktop GUI)
         run: npm run typecheck
       - name: Run tests

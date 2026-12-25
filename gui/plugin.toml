@@ -1,7 +1,7 @@
 #:schema ../node_modules/@opencode/plugin/gui-experimental/plugin.schema.json
 id = "workflows"
 name = "Workflows"
-version = "0.1.0"
+version = "0.2.0"
 contract = "1.22"
 description = "Workflow runs as a side panel and composer pill above the session, with sections, agents, shared knowledge and pause/cancel/resume controls. Workflow agents also appear in the normal Subagents view because they are real child sessions."
 entry = "init.js"

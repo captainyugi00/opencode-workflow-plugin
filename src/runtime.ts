@@ -6,10 +6,13 @@ import type {
   KnowledgeEntry,
   RunStatus,
   WorkflowAgentState,
+  WorkflowCostUsage,
+  WorkflowFeedbackRecord,
   WorkflowMemoryDocument,
   WorkflowRunSnapshot,
   WorkflowRunState,
   WorkflowSectionState,
+  WorkflowTokenUsage,
 } from "./types.ts"
 import type { JsonSchema } from "./schema.ts"
 import type { WorkflowPluginOptions } from "./options.ts"
@@ -32,6 +35,14 @@ import {
   type WorkflowGlobals,
 } from "./script.ts"
 import { buildReflectionPrompt, frameAgentPrompt, REFLECTION_SCHEMA } from "./prompt.ts"
+import {
+  addTokenUsage,
+  cloneTokenUsage,
+  emptyTokenUsage,
+  hasCostUsage,
+  normalizeCostUsage,
+  sameCostUsage,
+} from "./usage.ts"
 
 export interface RunStore {
   get(key: string): Promise<unknown | undefined>
@@ -55,6 +66,8 @@ export interface AgentRunRequest {
   retries: number
   signal: AbortSignal
   onSessionCreated?: (sessionID: string) => void
+  /** Live token/cost updates reported by OpenCode while the agent runs (and finally on settle). */
+  onUsage?: (usage: WorkflowCostUsage) => void
 }
 
 export interface AgentRunResult {
@@ -62,6 +75,8 @@ export interface AgentRunResult {
   text: string
   value?: JsonValue
   attempts: number
+  /** Final cumulative tokens/cost for the agent's child session. */
+  usage?: WorkflowCostUsage
 }
 
 /** The engine's view of the OpenCode session system. Tests provide a fake implementation. */
@@ -143,6 +158,44 @@ function emptyLearning() {
   return { reflected: false, lessonsAdded: 0 }
 }
 
+/** Apply normalized usage to an agent record. Returns true when the values changed. */
+function applyAgentUsage(record: WorkflowAgentState, raw: WorkflowCostUsage): boolean {
+  if (!hasCostUsage(raw)) return false
+  const usage = normalizeCostUsage(raw.tokens, raw.cost)
+  if (!hasCostUsage(usage)) return false
+  if (
+    sameCostUsage(
+      { tokens: record.tokens, cost: record.cost },
+      { tokens: usage.tokens, cost: usage.cost },
+    )
+  ) {
+    return false
+  }
+  record.tokens = cloneTokenUsage(usage.tokens)
+  record.cost = usage.cost
+  return true
+}
+
+/** Recompute run-level token/cost totals from its agent records. */
+function recomputeRunTokenUsage(run: WorkflowRunState): void {
+  let tokens: WorkflowTokenUsage = emptyTokenUsage()
+  let cost = 0
+  let found = false
+  for (const agent of run.agents) {
+    if (!agent.tokens && agent.cost === undefined) continue
+    found = true
+    if (agent.tokens) tokens = addTokenUsage(tokens, agent.tokens)
+    if (typeof agent.cost === "number" && Number.isFinite(agent.cost) && agent.cost > 0) cost += agent.cost
+  }
+  if (!found || (!Object.values(tokens).some((value) => value > 0) && cost === 0)) {
+    delete run.tokens
+    delete run.cost
+    return
+  }
+  run.tokens = tokens
+  run.cost = cost
+}
+
 function normalizeSectionTitle(raw: string): string {
   if (typeof raw !== "string") throw new WorkflowError("section title must be a string")
   const title = raw.replace(/\s+/g, " ").trim()
@@ -195,7 +248,10 @@ export function toRunSnapshot(run: WorkflowRunState): WorkflowRunSnapshot {
     ...(run.args === undefined ? {} : { args: cloneJson(run.args) }),
     plan: [...run.meta.sections],
     sections: run.sections.map((section) => ({ ...section, agentIds: [...section.agentIds] })),
-    agents: run.agents.map((agent) => ({ ...agent })),
+    agents: run.agents.map((agent) => ({
+      ...agent,
+      ...(agent.tokens ? { tokens: { ...agent.tokens } } : {}),
+    })),
     knowledge: run.knowledge.map((entry) => {
       const preview = knowledgeValuePreview(entry.value)
       const { value: _value, ...rest } = entry
@@ -205,6 +261,16 @@ export function toRunSnapshot(run: WorkflowRunState): WorkflowRunSnapshot {
     ...(run.result === undefined ? {} : { result: cloneJson(run.result) }),
     ...(run.error === undefined ? {} : { error: run.error }),
     usage: { ...run.usage },
+    ...(run.tokens ? { tokens: { ...run.tokens } } : {}),
+    ...(run.cost === undefined ? {} : { cost: run.cost }),
+    ...(run.feedbacks && run.feedbacks.length > 0
+      ? {
+          feedbacks: run.feedbacks.map((feedback) => ({
+            ...feedback,
+            labels: [...feedback.labels],
+          })),
+        }
+      : {}),
     learning: { ...run.learning },
     limits: { ...run.limits },
     attempt: run.attempt,
@@ -473,6 +539,16 @@ export class WorkflowRuntime {
     return runs
   }
 
+  /** Attach a workflow_feedback report from a running agent and notify UI subscribers. */
+  recordFeedback(runID: string, record: WorkflowFeedbackRecord): boolean {
+    const run = this.runs.get(runID)
+    if (!run) return false
+    if (!run.feedbacks) run.feedbacks = []
+    run.feedbacks.push({ ...record, labels: [...record.labels] })
+    this.touch(run, "feedback.recorded")
+    return true
+  }
+
   snapshots(filter?: { sessionID?: string; runID?: string }): WorkflowRunSnapshot[] {
     if (filter?.runID !== undefined) {
       const run = this.runs.get(filter.runID)
@@ -648,6 +724,8 @@ export class WorkflowRuntime {
     run.knowledge = []
     run.logs = []
     run.usage = emptyUsage()
+    delete run.tokens
+    delete run.cost
     run.learning = emptyLearning()
     run.resumable = false
     const live = this.makeLive(run, compiled)
@@ -1037,6 +1115,10 @@ export class WorkflowRuntime {
         record.replayed = true
         record.finishedAt = cached.recordedAt
         if (cached.childSessionID !== undefined) record.childSessionID = cached.childSessionID
+        if (cached.tokens || cached.cost !== undefined) {
+          applyAgentUsage(record, normalizeCostUsage(cached.tokens, cached.cost))
+        }
+        recomputeRunTokenUsage(run)
         record.resultPreview = summarizeValue(value, 600)
         run.usage.replayedAgents += 1
         this.addKnowledge(run, live, {
@@ -1123,6 +1205,11 @@ export class WorkflowRuntime {
           record.childSessionID = sessionID
           this.emitOnly(run, "agent.session")
         },
+        onUsage: (usage) => {
+          if (!applyAgentUsage(record, usage)) return
+          recomputeRunTokenUsage(run)
+          this.emitOnly(run, "agent.usage")
+        },
       })
       const tracked = execution.finally(() => {
         live.pendingAgents.delete(tracked)
@@ -1134,6 +1221,8 @@ export class WorkflowRuntime {
       record.status = "completed"
       record.finishedAt = this.now()
       record.childSessionID = result.childSessionID
+      if (result.usage) applyAgentUsage(record, result.usage)
+      recomputeRunTokenUsage(run)
       const value: JsonValue = structured
         ? (result.value === undefined ? null : (result.value as JsonValue))
         : result.text
@@ -1150,6 +1239,8 @@ export class WorkflowRuntime {
           label,
           agent: agentName,
           recordedAt: this.now(),
+          ...(record.tokens ? { tokens: cloneTokenUsage(record.tokens) } : {}),
+          ...(record.cost === undefined ? {} : { cost: record.cost }),
         }
         run.journal[String(seq)] = entry
       }
@@ -1167,6 +1258,7 @@ export class WorkflowRuntime {
       this.touch(run, "agent.completed")
       return cloneJson(storedValue)
     } catch (error) {
+      recomputeRunTokenUsage(run)
       if (live.abort.signal.aborted || error instanceof WorkflowCancelledError) {
         record.status = "cancelled"
         record.finishedAt = this.now()
@@ -1496,6 +1588,7 @@ function reviveRunState(value: unknown): WorkflowRunState | undefined {
   }
   const base = value as unknown as Partial<WorkflowRunState>
   if (!Array.isArray(base.sections) || !Array.isArray(base.agents) || !Array.isArray(base.knowledge)) return undefined
+  if (base.feedbacks !== undefined && !Array.isArray(base.feedbacks)) base.feedbacks = undefined
   if (!Array.isArray(base.logs)) base.logs = []
   if (!isRecord(base.journal)) base.journal = {}
   if (!isRecord(base.usage)) base.usage = emptyUsage()

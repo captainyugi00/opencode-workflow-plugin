@@ -9,7 +9,9 @@ import { buildWorkflowResultTool, buildWorkflowTool } from "../src/tools.ts"
 import { createTestContext, deferred } from "./helpers.ts"
 import { WorkflowCancelledError } from "../src/errors.ts"
 import type { AgentRunResult } from "../src/runtime.ts"
-import type { ResultGateway } from "../src/tools.ts"
+import type { ResultGateway, UpdateToolController } from "../src/tools.ts"
+import { UpdateError } from "../src/update/manager.ts"
+import type { WorkflowUpdateInfo } from "../src/types.ts"
 
 const workflowSource = (name: string, description = `${name} workflow`) =>
   `export const meta = { name: "${name}", description: "${description}", learning: false }\nreturn "ok:${name}"\n`
@@ -267,6 +269,87 @@ return { out }
     await assert.rejects(() => call({ action: "start" }), /Provide a workflow to start/)
     await assert.rejects(() => call({ action: "memory" }), /`name` is required/)
     await assert.rejects(() => call({ action: "save", scope: "elsewhere" }), /must be "project" or "global"/)
+  } finally {
+    await ctx.cleanup()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test("workflow tool update action reports update status and maps update errors", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "wf-tools-update-"))
+  const ctx = await createTestContext()
+  try {
+    const project = path.join(root, "project")
+    await mkdir(project, { recursive: true })
+    const catalog = new WorkflowCatalog({
+      projectDirectory: project,
+      projectWorkflowsDir: path.join(project, ".opencode", "workflows"),
+      globalWorkflowsDir: path.join(root, "global"),
+      builtinDirectory: null,
+      maxScriptBytes: 100_000,
+      defaultMaxLessons: 30,
+    })
+    const service = new WorkflowService({ runtime: ctx.runtime, catalog, memory: ctx.memory, options: ctx.options })
+    const baseInfo: WorkflowUpdateInfo = {
+      current: "0.2.0",
+      latest: "0.3.0",
+      available: true,
+      status: "available",
+      mode: "managed",
+      managed: true,
+      canApply: true,
+      autoUpdate: true,
+      intervalHours: 6,
+      busy: false,
+      dismissed: false,
+      checkedAt: 1_700_000_000_000,
+      releaseUrl: "https://github.com/captainyugi00/opencode-workflow-plugin/releases/tag/v0.3.0",
+      releaseNotes: "- New things",
+      repoUrl: "https://github.com/captainyugi00/opencode-workflow-plugin",
+    }
+    let checkCalls = 0
+    let applyError: UpdateError | undefined
+    const controller: UpdateToolController = {
+      info: () => baseInfo,
+      check: async () => {
+        checkCalls += 1
+        return baseInfo
+      },
+      apply: async () => {
+        if (applyError) throw applyError
+        return { ...baseInfo, status: "installed", available: false, installedAt: 123 }
+      },
+      dismiss: async () => ({ ...baseInfo, dismissed: true, dismissedVersion: "0.3.0" }),
+    }
+    const tool = buildWorkflowTool({ service, options: ctx.options, directory: project, update: controller })
+    const call = (input: Record<string, unknown>) =>
+      tool.execute(input, { sessionID: "ses_parent" }) as Promise<{ content: string; metadata: Record<string, unknown> }>
+
+    const status = await call({ action: "update" })
+    assert.match(status.content, /Workflows v0\.2\.0 — managed install/)
+    assert.match(status.content, /Update available: v0\.3\.0/)
+    assert.equal(status.metadata.available, true)
+
+    const checked = await call({ action: "update", mode: "check" })
+    assert.equal(checkCalls, 1)
+    assert.match(checked.content, /Release: https:\/\/github\.com\/captainyugi00/)
+    assert.match(checked.content, /- New things/)
+
+    const installed = await call({ action: "update", mode: "apply" })
+    assert.match(installed.content, /v0\.3\.0 is installed/)
+
+    const dismissed = await call({ action: "update", mode: "dismiss" })
+    assert.match(dismissed.content, /Update v0\.3\.0 is available \(dismissed\)/)
+
+    applyError = new UpdateError("not_managed", "Managed copy required.")
+    await assert.rejects(() => call({ action: "update", mode: "apply" }), /Managed copy required/)
+    await assert.rejects(() => call({ action: "update", mode: "bogus" }), /`mode` must be/)
+
+    const withoutController = buildWorkflowTool({ service, options: ctx.options, directory: project })
+    await assert.rejects(
+      () => withoutController.execute({ action: "update" }, { sessionID: "ses_parent" }) as Promise<unknown>,
+      /Update management is not available/,
+    )
   } finally {
     await ctx.cleanup()
     await rm(root, { recursive: true, force: true })

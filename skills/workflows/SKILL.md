@@ -82,6 +82,7 @@ Body is plain JS with top-level `await`. No `import`/`require`/`export` (except 
 6. **Keep agents focused.** Include target paths, context, acceptance criteria and the output schema in each prompt. Use `agent: "explore"` for read-only discovery.
 7. **Let reflection work, or call `memory.learn`.** After a successful run the retrospective agent extracts new lessons into long-term memory; the next run sees them in every brief. Disable with `learning: { reflect: false }` if the extra agent is unwanted.
 8. **Handle nulls and partial failures.** Check `result` before using it; `parallel()`/`pipeline()` slots can be `null`.
+9. **Report plugin/tooling problems from inside the run.** Active workflow agents can call `workflow_feedback` to auto-file a GitHub issue (bug or feature request) with redacted logs/context; never include secrets or private code. Filed issues and failures are recorded in the run UI/report.
 
 ## Built-in `bug-hunt`
 

@@ -1,10 +1,18 @@
-import type { JsonValue } from "./types.ts"
+import type { JsonValue, WorkflowCostUsage } from "./types.ts"
 import type { JsonSchema } from "./schema.ts"
 import { validateJsonSchema } from "./schema.ts"
 import { WorkflowAgentError, WorkflowCancelledError, errorMessage } from "./errors.ts"
 import { cloneJson, truncateText, toJsonValue } from "./json.ts"
 import type { AgentGateway, AgentRunRequest, AgentRunResult } from "./runtime.ts"
 import { WORKFLOW_RESULT_TOOL } from "./prompt.ts"
+import {
+  addTokenUsage,
+  emptyTokenUsage,
+  hasCostUsage,
+  normalizeCostUsage,
+  normalizeTokenUsage,
+  sameCostUsage,
+} from "./usage.ts"
 
 /** Key in a child session's metadata that marks it as a workflow agent. */
 export const WORKFLOW_METADATA_KEY = "workflows"
@@ -44,6 +52,8 @@ export interface GatewayMessage {
   content?: unknown
   error?: { type?: string; message?: string }
   text?: string
+  cost?: number
+  tokens?: unknown
 }
 
 export interface GatewayEvent {
@@ -52,6 +62,9 @@ export interface GatewayEvent {
     sessionID?: string
     error?: { type?: string; message?: string }
     reason?: string
+    cost?: number
+    tokens?: unknown
+    source?: string
   }
 }
 
@@ -70,7 +83,13 @@ export interface GatewayHost {
       metadata?: Record<string, unknown> | null
       permissions?: ReadonlyArray<{ action: string; resource: string; effect: "allow" | "deny" | "ask" }> | null
     }): Promise<{ id: string; [key: string]: unknown }>
-    get(input: { sessionID: string }): Promise<{ id: string; model?: GatewayModelRef; metadata?: Record<string, unknown> }>
+    get(input: { sessionID: string }): Promise<{
+      id: string
+      model?: GatewayModelRef
+      metadata?: Record<string, unknown>
+      cost?: number
+      tokens?: unknown
+    }>
     update?(input: { sessionID: string; metadata?: Record<string, unknown> }): Promise<unknown>
     prompt(input: {
       sessionID: string
@@ -107,10 +126,29 @@ interface TerminalWaiter {
 interface ActiveChild {
   sessionID: string
   runID: string
+  workflowName: string
+  sectionTitle: string
+  sectionIteration: number
+  agent: string
+  model?: string
   structured: boolean
   schema?: JsonSchema
   label: string
   accepted?: JsonValue
+  usage?: WorkflowCostUsage
+  onUsage?: (usage: WorkflowCostUsage) => void
+}
+
+export interface ActiveWorkflowAgent {
+  sessionID: string
+  runID: string
+  workflowName: string
+  sectionTitle: string
+  sectionIteration: number
+  label: string
+  agent: string
+  model?: string
+  structured: boolean
 }
 
 export interface ParsedToolPart {
@@ -169,6 +207,23 @@ export function assistantMessagesAfter(messages: readonly GatewayMessage[], base
 function lastAssistantId(messages: readonly GatewayMessage[]): string | undefined {
   const assistants = messages.filter(isAssistantMessage)
   return assistants.at(-1)?.id
+}
+
+/** Sum step usage from assistant messages (fallback when session.get does not expose session totals). */
+function usageFromMessages(messages: readonly GatewayMessage[]): WorkflowCostUsage | undefined {
+  let found = false
+  let tokens = emptyTokenUsage()
+  let cost = 0
+  for (const message of messages) {
+    if (!isAssistantMessage(message)) continue
+    if (message.tokens === undefined && message.cost === undefined) continue
+    found = true
+    tokens = addTokenUsage(tokens, normalizeTokenUsage(message.tokens))
+    if (typeof message.cost === "number" && Number.isFinite(message.cost) && message.cost > 0) cost += message.cost
+  }
+  if (!found) return undefined
+  const usage: WorkflowCostUsage = { tokens, cost }
+  return hasCostUsage(usage) ? usage : undefined
 }
 
 function toolParts(message: GatewayMessage): ParsedToolPart[] {
@@ -255,12 +310,23 @@ export class OpenCodeGateway implements AgentGateway {
   }
 
   private async listen(signal: AbortSignal): Promise<void> {
-    const types = ["session.execution.succeeded", "session.execution.failed", "session.execution.interrupted"]
+    const types = [
+      "session.execution.succeeded",
+      "session.execution.failed",
+      "session.execution.interrupted",
+      "session.usage.updated",
+    ]
     try {
       for await (const event of this.host.event.subscribe({ types, signal })) {
         if (signal.aborted) break
         const sessionID = event.data?.sessionID
         if (!sessionID) continue
+        if (event.type === "session.usage.updated") {
+          if (event.data?.cost !== undefined || event.data?.tokens !== undefined) {
+            this.dispatchUsage(sessionID, normalizeCostUsage(event.data.tokens, event.data.cost))
+          }
+          continue
+        }
         let terminal: TerminalEvent | undefined
         if (event.type === "session.execution.succeeded") terminal = { type: "succeeded" }
         else if (event.type === "session.execution.failed") {
@@ -278,6 +344,66 @@ export class OpenCodeGateway implements AgentGateway {
         console.error("[workflows] session event listener stopped:", errorMessage(error))
       }
     }
+  }
+
+  private dispatchUsage(sessionID: string, usage: WorkflowCostUsage): void {
+    const active = this.active.get(sessionID)
+    if (!active || !hasCostUsage(usage)) return
+    if (sameCostUsage(active.usage, usage)) return
+    active.usage = usage
+    try {
+      active.onUsage?.(usage)
+    } catch {
+      // usage callbacks must never break the gateway
+    }
+  }
+
+  /** Read session usage totals (or sum message usage) and optionally publish them. */
+  private async captureUsage(
+    sessionID: string,
+    options: {
+      messages?: readonly GatewayMessage[]
+      active?: ActiveChild
+      notify?: boolean
+      force?: boolean
+    } = {},
+  ): Promise<WorkflowCostUsage | undefined> {
+    let usage: WorkflowCostUsage | undefined
+    try {
+      const info = await this.host.session.get({ sessionID })
+      if (info && (info.tokens !== undefined || typeof info.cost === "number")) {
+        const normalized = normalizeCostUsage(info.tokens, info.cost)
+        if (hasCostUsage(normalized)) usage = normalized
+      }
+    } catch {
+      // fall through to transcript-based usage
+    }
+    if (!usage) {
+      let messages = options.messages
+      if (!messages) {
+        try {
+          messages = await this.host.session.context({ sessionID })
+        } catch {
+          messages = undefined
+        }
+      }
+      if (messages) usage = usageFromMessages(messages)
+    }
+    const active = options.active
+    if (usage && active) {
+      const changed = !sameCostUsage(active.usage, usage)
+      if (changed || options.force === true) {
+        active.usage = usage
+        if (options.notify !== false) {
+          try {
+            active.onUsage?.(usage)
+          } catch {
+            // ignore callback failures
+          }
+        }
+      }
+    }
+    return usage
   }
 
   private dispatchTerminal(sessionID: string, event: TerminalEvent): void {
@@ -324,6 +450,23 @@ export class OpenCodeGateway implements AgentGateway {
   /** True while the session is an active structured workflow agent (used to scope the result tool). */
   isStructuredSession(sessionID: string): boolean {
     return this.structuredSessions.has(sessionID)
+  }
+
+  /** Details of an active workflow child session (used to scope and contextualize workflow_feedback). */
+  activeAgent(sessionID: string): ActiveWorkflowAgent | undefined {
+    const child = this.active.get(sessionID)
+    if (!child) return undefined
+    return {
+      sessionID,
+      runID: child.runID,
+      workflowName: child.workflowName,
+      sectionTitle: child.sectionTitle,
+      sectionIteration: child.sectionIteration,
+      label: child.label,
+      agent: child.agent,
+      ...(child.model === undefined ? {} : { model: child.model }),
+      structured: child.structured,
+    }
   }
 
   /** Inspect a child session's workflow metadata marker, if any. */
@@ -458,9 +601,15 @@ export class OpenCodeGateway implements AgentGateway {
     const active: ActiveChild = {
       sessionID,
       runID: request.runID,
+      workflowName: request.workflowName,
+      sectionTitle: request.sectionTitle,
+      sectionIteration: request.sectionIteration,
+      agent: request.agent,
+      ...(request.model === undefined ? {} : { model: request.model }),
       structured: request.schema !== undefined,
       ...(request.schema === undefined ? {} : { schema: request.schema }),
       label: request.label,
+      ...(request.onUsage ? { onUsage: request.onUsage } : {}),
     }
     this.active.set(sessionID, active)
     if (active.structured) this.structuredSessions.add(sessionID)
@@ -492,7 +641,9 @@ export class OpenCodeGateway implements AgentGateway {
             if (signal.aborted) throw new WorkflowCancelledError("Workflow cancelled")
             throw new WorkflowAgentError(`Could not prompt workflow agent: ${errorMessage(error)}`)
           }
-          await this.waitSettled(sessionID, waiter, baseline, request.timeoutMs, signal)
+          await this.waitSettled(sessionID, waiter, baseline, request.timeoutMs, signal, async () => {
+            await this.captureUsage(sessionID, { active, notify: true })
+          })
         } catch (error) {
           if (error instanceof WorkflowCancelledError || signal.aborted) {
             await this.interruptQuietly(sessionID)
@@ -524,7 +675,8 @@ export class OpenCodeGateway implements AgentGateway {
         const text = last ? assistantText(last) : ""
 
         if (!active.structured || !request.schema) {
-          return { childSessionID: sessionID, text, attempts: attempt }
+          const usage = (await this.captureUsage(sessionID, { active, messages, notify: true })) ?? active.usage
+          return { childSessionID: sessionID, text, attempts: attempt, ...(usage ? { usage } : {}) }
         }
 
         let accepted: JsonValue | undefined = active.accepted
@@ -534,7 +686,14 @@ export class OpenCodeGateway implements AgentGateway {
           if (recovered !== undefined) accepted = recovered
         }
         if (accepted !== undefined) {
-          return { childSessionID: sessionID, text, value: cloneJson(accepted), attempts: attempt }
+          const usage = (await this.captureUsage(sessionID, { active, messages, notify: true })) ?? active.usage
+          return {
+            childSessionID: sessionID,
+            text,
+            value: cloneJson(accepted),
+            attempts: attempt,
+            ...(usage ? { usage } : {}),
+          }
         }
 
         // Find the most recent validation error from a rejected workflow_result call, if any.
@@ -549,6 +708,11 @@ export class OpenCodeGateway implements AgentGateway {
       }
       throw new WorkflowAgentError(`Workflow agent "${request.label}" did not return a valid result.`)
     } finally {
+      try {
+        await this.captureUsage(sessionID, { active, notify: true })
+      } catch {
+        // usage capture must never mask the agent outcome
+      }
       this.active.delete(sessionID)
       this.structuredSessions.delete(sessionID)
     }
@@ -592,6 +756,7 @@ export class OpenCodeGateway implements AgentGateway {
     baseline: string | undefined,
     timeoutMs: number,
     signal: AbortSignal,
+    onPoll?: () => Promise<void> | void,
   ): Promise<void> {
     if (signal.aborted) throw new WorkflowCancelledError("Workflow cancelled")
     await new Promise<void>((resolve, reject) => {
@@ -636,6 +801,7 @@ export class OpenCodeGateway implements AgentGateway {
         polling = true
         void (async () => {
           try {
+            await onPoll?.()
             const idle = await Promise.race([
               this.host.session.wait({ sessionID }).then(() => true),
               delay(300).then(() => false),

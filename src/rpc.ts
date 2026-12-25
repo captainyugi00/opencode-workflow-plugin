@@ -1,6 +1,11 @@
 import { Rpc } from "@opencode/plugin/rpc"
 
 const emptyObjectSchema = { type: "object", additionalProperties: false } as const
+const errorSchema = {
+  type: "object",
+  properties: { message: { type: "string" } },
+  additionalProperties: true,
+} as const
 
 /**
  * RPC contract shared by the server plugin, the TUI plugin and (by hardcoded
@@ -73,6 +78,27 @@ export const WorkflowsRpc = Rpc.define({
         additionalProperties: true,
       },
     },
+    update: {
+      input: {
+        type: "object",
+        properties: {
+          action: { type: "string", enum: ["status", "check", "apply", "dismiss"] },
+          version: { type: "string" },
+        },
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        additionalProperties: true,
+      },
+      errors: {
+        not_managed: errorSchema,
+        busy: errorSchema,
+        unavailable: errorSchema,
+        lock: errorSchema,
+        failed: errorSchema,
+      },
+    },
   },
   events: {
     changed: {
@@ -82,8 +108,10 @@ export const WorkflowsRpc = Rpc.define({
           runID: { type: "string" },
           sessionID: { type: "string" },
           kind: { type: "string" },
+          version: { type: "string" },
+          status: { type: "string" },
         },
-        required: ["runID", "kind"],
+        required: ["kind"],
         additionalProperties: false,
       },
     },
@@ -100,6 +128,18 @@ export interface WorkflowSnapshotPayload {
   version: number
   generatedAt: number
   runs: import("./types.ts").WorkflowRunSnapshot[]
+  plugin?: import("./types.ts").WorkflowPluginInfo
+  update?: import("./types.ts").WorkflowUpdateInfo
+}
+
+export interface WorkflowUpdateInput {
+  action?: "status" | "check" | "apply" | "dismiss"
+  version?: string
+}
+
+export interface WorkflowUpdatePayload {
+  ok: boolean
+  update: import("./types.ts").WorkflowUpdateInfo
 }
 
 export interface WorkflowControlInput {

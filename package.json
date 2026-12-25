@@ -1,6 +1,6 @@
 {
   "name": "opencode-workflow-plugin",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Workflows for OpenCode: script-orchestrated swarms of subagents with sections, shared knowledge, self-improvement, and first-class TUI/Desktop views.",
   "type": "module",
   "license": "MIT",
@@ -34,6 +34,7 @@
     "workflows",
     "skills",
     "docs",
+    "scripts",
     "README.md",
     "CHANGELOG.md",
     "CONTRIBUTING.md",
@@ -43,9 +44,12 @@
   ],
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.gui.json",
-    "test": "node --test --test-reporter=spec test/bug-hunt.test.ts test/gateway.test.ts test/gui-format.test.ts test/knowledge-memory.test.ts test/project.test.ts test/runtime.test.ts test/schema.test.ts test/script.test.ts test/service.test.ts",
-    "test:watch": "node --test --watch test/bug-hunt.test.ts test/gateway.test.ts test/gui-format.test.ts test/knowledge-memory.test.ts test/project.test.ts test/runtime.test.ts test/schema.test.ts test/script.test.ts test/service.test.ts",
+    "test": "node --test --test-reporter=spec test/bug-hunt.test.ts test/feedback.test.ts test/gateway.test.ts test/gui-format.test.ts test/knowledge-memory.test.ts test/project.test.ts test/runtime.test.ts test/schema.test.ts test/script.test.ts test/service.test.ts test/update.test.ts",
+    "test:watch": "node --test --watch test/bug-hunt.test.ts test/feedback.test.ts test/gateway.test.ts test/gui-format.test.ts test/knowledge-memory.test.ts test/project.test.ts test/runtime.test.ts test/schema.test.ts test/script.test.ts test/service.test.ts test/update.test.ts",
     "pack:check": "npm pack --dry-run",
+    "version:check": "node scripts/verify-version.mjs",
+    "set-version": "node scripts/set-version.mjs",
+    "install:global": "node scripts/install-global.mjs",
     "check": "npm run typecheck && npm test"
   },
   "dependencies": {

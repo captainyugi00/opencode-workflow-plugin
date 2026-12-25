@@ -35,3 +35,31 @@ export function resolveGlobalWorkflowsDir(options: WorkflowPluginOptions): strin
 export function resolveMemoryDir(projectDirectory: string): string {
   return path.join(projectDirectory, ".opencode", "workflows", "memory")
 }
+
+/**
+ * OpenCode's global data root (XDG data home on every platform, matching
+ * OpenCode's own `@opencode/util/global` paths overridden by XDG_DATA_HOME).
+ */
+export function resolveOpencodeDataDir(): string {
+  const override = process.env.XDG_DATA_HOME
+  const base = override && override.trim().length > 0 ? override : path.join(os.homedir(), ".local", "share")
+  return path.join(path.resolve(base), "opencode")
+}
+
+/**
+ * Managed install directory used by the self-updater. It deliberately lives
+ * under OpenCode's data root (not `<config>/plugins`, which OpenCode
+ * auto-discovers) so the plugin loads once from the configured path.
+ */
+export function resolveManagedPluginDir(): string {
+  const override = process.env.OPENCODE_WORKFLOWS_INSTALL_DIR
+  if (override && override.trim().length > 0) return path.resolve(override)
+  return path.join(resolveOpencodeDataDir(), "plugins", "opencode-workflow-plugin")
+}
+
+/** State, staging and backups for the self-updater (outside the replaced files). */
+export function resolveUpdateStateDir(): string {
+  const override = process.env.OPENCODE_WORKFLOWS_UPDATE_STATE_DIR
+  if (override && override.trim().length > 0) return path.resolve(override)
+  return path.join(resolveOpencodeDataDir(), "plugin-updates", "opencode-workflow-plugin")
+}

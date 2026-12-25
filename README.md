@@ -19,14 +19,54 @@ A workflow is a JavaScript script (written by the main agent for your task) that
 - **Self-improving / self-learning** — per-workflow long-term memory (`memory.get/set/learn`) lives in the project. After a successful run a retrospective agent extracts reusable lessons (toggle with `learning.reflect`), and the next run injects lessons, recent run summaries and remembered facts into every agent's brief.
 - **Resilient execution** — concurrency limits, agent limits, per-agent and per-run timeouts, pause/resume, cancellation that interrupts children, server-restart recovery, and a replay journal so resuming a failed/cancelled/interrupted run returns cached results for completed agent calls and reruns from the first changed call.
 - **Built-in `bug-hunt` workflow** — the full audit → find bugs → verify bugs → fix → verify fixes → integrate loop that repeats until a round finds nothing new, carrying unresolved bugs forward and remembering fixed bugs across runs.
-- **First-class UI** — TUI panel + `/workflows` command; Desktop side panel + composer pill + `mod+shift+w` + `/workflows`; RPC events for live updates.
+- **First-class UI** — TUI panel + `/workflows` command; Desktop side panel + composer pill + `mod+shift+w` + `/workflows`; RPC events for live updates. Per-agent and per-run token usage (input/output/reasoning/cache) and USD price are shown like OpenCode's own session/subagent UI, and reported in each workflow's session report.
+- **Agent feedback → GitHub issues** — active workflow agents can call the embedded `workflow_feedback` tool to report anything not working as it should (bugs or feature gaps). The plugin automatically files a well-formed GitHub issue using the repository's issue-template headings, title convention (`bug: ` / `feat: `), labels (`bug`/`enhancement`, `triage`, `workflow-feedback`), deduplication marker, secret/home-path redaction and workflow/agent context; feedback status and issue links are recorded in the run, UI and session report.
 - **Safe defaults** — workflow scripts cannot import modules or touch the filesystem/shell/network directly (agents do that), host globals are shadowed, schemas are validated before agents start, and structured results are validated before returning.
 
 ## Install
 
 Requirements: OpenCode **2.6+** (V2 plugin API, tested on 2.6.7) and Node.js 22.18+ for development/tests.
 
-### Local checkout (works right now)
+### Managed install — auto-updates from GitHub (recommended)
+
+The plugin can manage its own installed copy and update it directly from GitHub Releases without cloning or pulling again:
+
+1. Put the plugin files (a checkout or an extracted [release archive](https://github.com/captainyugi00/opencode-workflow-plugin/releases)) in the managed directory:
+   - Windows/macOS/Linux: `~/.local/share/opencode/plugins/opencode-workflow-plugin` (respects `XDG_DATA_HOME`; override with `OPENCODE_WORKFLOWS_INSTALL_DIR`).
+2. Point `opencode.jsonc` at that absolute path:
+
+```jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": [
+    {
+      "package": "/absolute/path/to/opencode-workflow-plugin-managed",
+      "options": {
+        "autoUpdate": true,
+        "updateCheckIntervalHours": 6
+      }
+    }
+  ]
+}
+```
+
+If you already installed the plugin from a git checkout in your global config, run this once from the checkout:
+
+```sh
+npm run install:global
+```
+
+That copies the current files into the managed directory, or the default managed directory on your platform, and rewrites the plugin path in your global `opencode.jsonc` if it points at the checkout. Restart OpenCode once; from then on updates download from GitHub automatically.
+
+How updates work on a managed install:
+
+- On startup and every `updateCheckIntervalHours` (default 6), the server checks the latest GitHub Release (`vX.Y.Z`).
+- When a newer release exists, it downloads the release archive from GitHub, verifies `package.json`/`gui/plugin.toml` versions and required files, backs up the current files, replaces them atomically and rolls back on failure.
+- Updates wait while a workflow run is active and install as soon as all runs are idle. OpenCode's local-plugin watcher reloads the plugin automatically; restart OpenCode if it does not.
+- The Workflows panel, composer pill, `/workflows` screen, Desktop commands (`Workflows: Check for updates`, `Workflows: Install update`) and `workflow({action:"update", mode:"status"|"check"|"apply"|"dismiss"})` surface and control the update. Set `"autoUpdate": false` to disable checks and automatic installs.
+- Update state, staging and backups live outside the plugin directory under `~/.local/share/opencode/plugin-updates/opencode-workflow-plugin` (or `$XDG_DATA_HOME`).
+
+### Local checkout (development)
 
 ```jsonc
 // opencode.jsonc (global or project)
@@ -43,7 +83,7 @@ Requirements: OpenCode **2.6+** (V2 plugin API, tested on 2.6.7) and Node.js 22.
 }
 ```
 
-A relative path such as `"./tools/opencode-workflow-plugin"` works too. A package with server, TUI and GUI parts is loaded from one entry; the TUI and Desktop parts load automatically where available.
+A relative path such as `"./tools/opencode-workflow-plugin"` works too. A package with server, TUI and GUI parts is loaded from one entry; the TUI and Desktop parts load automatically where available. A checkout copy can still check GitHub Releases and show available updates, but it will not overwrite your working tree — move to the managed install above for automatic updates.
 
 ### From npm (after publishing)
 
@@ -81,9 +121,9 @@ The agent can also write a task-specific workflow on the fly:
 
 Watch progress:
 
-- **TUI**: `/workflows` opens the Workflows panel (side panel). `←`/`→` selects runs, `p` pauses/resumes, `x` cancels (or resumes a resumable run), `r` refreshes, `Esc` closes. The **Subagents** tab shows workflow agents as they run.
-- **Desktop**: open the **Workflows** side panel from the session tab bar, press `mod+shift+w`, run `/workflows`, or click the **Workflows** pill above the composer. The same running agents appear in the normal subagents activity list above the composer. Clicking an agent in the Workflows panel opens its child session.
-- **Agent**: when a background run finishes, fails or is cancelled, a `<background-result kind="workflow" ...>` message is delivered to the calling session. The main agent does not need to poll.
+- **TUI**: `/workflows` opens the Workflows panel (side panel). `←`/`→` selects runs, `p` pauses/resumes, `x` cancels (or resumes a resumable run), `r` refreshes, `c` checks GitHub for updates, `u` installs an available update, `d` dismisses it, `Esc` closes. The **Subagents** tab shows workflow agents as they run.
+- **Desktop**: open the **Workflows** side panel from the session tab bar, press `mod+shift+w`, run `/workflows`, or click the **Workflows** pill above the composer. The panel and pill show update progress/availability (and an update pill appears when a new release is ready). The same running agents appear in the normal subagents activity list above the composer. Clicking an agent in the Workflows panel opens its child session. `Workflows: Check for updates` and `Workflows: Install update` are in the command palette.
+- **Agent**: when a background run finishes, fails or is cancelled, a `<background-result kind="workflow" ...>` message is delivered to the calling session. The main agent does not need to poll. The report includes total and per-agent token counts (input/output/reasoning/cache read/write) and USD cost under `Usage:` / `## Usage`. Agents can also call `workflow({action:"update", mode:"status"|"check"|"apply"|"dismiss"})`.
 
 ## Script example
 
@@ -198,6 +238,11 @@ Plugin options go in the object form of the `plugins` entry:
 | `maxScriptBytes` | `262144` | Maximum workflow script size. |
 | `keepRuns` | `100` | Persisted runs kept per location (bounded storage). |
 | `maxReportChars` | `24000` | Maximum size of the background completion report. |
+| `autoUpdate` | `true` | Check GitHub Releases on startup and periodically; self-install updates on managed installs when idle. `false` disables automatic checks and installs (manual check/apply still works). |
+| `updateCheckIntervalHours` | `6` | Hours between automatic GitHub release checks (1–168). |
+| `feedbackEnabled` | `true` | Expose `workflow_feedback` to active workflow agents and auto-file GitHub issues. `false` hides/disables the tool and context hook. |
+| `feedbackRepo` | `"captainyugi00/opencode-workflow-plugin"` | GitHub `owner/repo` that receives agent feedback issues. |
+| `feedbackMaxPerRun` | `5` | Maximum feedback submissions recorded per workflow run (0–20). Prevents runaway agents from filing many issues. |
 
 Workflow scripts are discovered with precedence **project** (`.opencode/workflows/*.js`) → **global** (`~/.config/opencode/workflows/*.js`) → **bundled** (`workflows/*.js` in this package), matching by `meta.name`. Save a script with `workflow({action:"save", script})` or `{action:"save", runID}`; `scope: "global"` writes to the global directory.
 
@@ -205,17 +250,35 @@ Long-term memory lives in `<project>/.opencode/workflows/memory/<name>.json` (pr
 
 ## Tools, commands and RPC
 
-- `workflow` tool (actions: `start`, `status`, `list`, `cancel`, `pause`, `resume`, `save`, `guide`, `memory`). `workflow-worker` is denied this tool to avoid recursive swarms.
+- `workflow` tool (actions: `start`, `status`, `list`, `cancel`, `pause`, `resume`, `save`, `guide`, `memory`, `update`). `workflow-worker` is denied this tool to avoid recursive swarms. `update` accepts `mode: "status" | "check" | "apply" | "dismiss"`.
 - `workflow_result` tool: only available to workflow agents running with a schema while they are active.
+- `workflow_feedback` tool: exposed only to active workflow agent child sessions while `feedbackEnabled` is true. Running agents use it to report plugin/tooling bugs (`kind:"bug"`) or missing capabilities (`kind:"feature"`) with summary, details, expected behavior/proposed solution, reproduction, evidence, area and severity; details are in the “Agent feedback issues” section below.
 - `/workflow <name> [json args]` server command starts a saved/bundled workflow directly in the background.
-- `/workflows` opens the Workflows panel (TUI and Desktop); Desktop also binds `mod+shift+w` and adds the Workflows side panel and composer pill.
-- RPC contract id `workflows`: `snapshot`, `control`, `memory`, `saved`, plus the `changed` event (used by the TUI and Desktop plugins). See `src/rpc.ts`.
+- `/workflows` opens the Workflows panel (TUI and Desktop); Desktop also binds `mod+shift+w` and adds the Workflows side panel, composer pill and update commands. TUI palette adds `Workflows: Check for updates` and `Workflows: Install update`.
+- RPC contract id `workflows`: `snapshot`, `control`, `memory`, `saved`, `update` (`action: "status" | "check" | "apply" | "dismiss"`), plus the `changed` event (used by the TUI and Desktop plugins). See `src/rpc.ts`.
+
+## Updates and versioning
+
+- **Versioning**: the version lives in `package.json` (the server reads it at runtime via `src/version.ts`), with `package-lock.json` and `gui/plugin.toml` kept in sync by `npm run set-version -- X.Y.Z` and checked by `npm test` plus `npm run version:check`. Versions follow [SemVer](https://semver.org/).
+- **Releases**: push a tag `vX.Y.Z` matching `package.json`. The `Release` GitHub Actions workflow verifies the tag and version sync, runs typecheck/tests, extracts the `CHANGELOG.md` section and publishes the GitHub Release. That release's tag archive is what the updater downloads.
+- **Detection**: the server keeps update state (`idle`/`checking`/`available`/`applying`/`installed`/`error`) and includes `plugin` + `update` in every RPC snapshot; changed updates emit the RPC `changed` event with `kind: "update"`. Desktop/TUI show a banner, footer status, composer/update pill, toasts and command palette actions; `workflow({action:"update"})` reports the same information to agents. When the GitHub REST API is rate-limited, the release tag is resolved from the `github.com/<repo>/releases/latest` redirect instead of failing the check.
+- **Install safety**: updates only run from managed installs, never while workflows are active, use a single lock, validate the archive version and required files, extract with path-traversal and size protections, replace files atomically, preserve `node_modules`/`.git`, and restore the previous copy on any failure. The state file records `justUpdated` so the UI confirms the new version after OpenCode reloads the plugin.
+- **Non-managed copies** (git checkouts, OpenCode's package cache) can detect updates and open release notes but return a clear `not_managed` error for installs; use the managed install for automatic updates.
+
+### Agent feedback issues
+
+While a workflow agent is running, its tool list includes `workflow_feedback` (and never when it is not an active workflow child). Calling it validates a concise report and immediately files or deduplicates a GitHub issue:
+
+- **Conventions**: `kind:"bug"` uses title `bug: <summary>`, labels `bug`, `triage`, `workflow-feedback` and the repository bug-report template headings (`OpenCode version and surface`, `Plugin version / commit`, `Area`, `What happened?`, `What did you expect?`, `Minimal reproduction`, `Evidence and notes`, `Workflow agent context`). `kind:"feature"` uses `feat: <summary>`, labels `enhancement`, `triage`, `workflow-feedback` and the feature-request headings (`Problem or use case`, `Proposed solution`, `Alternatives considered`, `Surface`, `Additional context`). Missing labels are created automatically with standard colors/descriptions. A hidden `<!-- workflow-feedback:<fingerprint> -->` marker enables dedupe across runs: an existing open/closed issue with the same fingerprint is matched instead of creating a duplicate.
+- **Context**: each issue includes plugin version, OpenCode version/surface, OS, workflow name/run/attempt/status, section/round, agent label/type/model and child session ID. Common secret shapes (GitHub/OpenAI/Slack/AWS tokens, Bearer headers) and the local home directory are redacted automatically before posting; agents are instructed never to include secrets or private code.
+- **Auth**: the filer takes a token from `OPENCODE_WORKFLOWS_GITHUB_TOKEN`, `GITHUB_TOKEN` or `GH_TOKEN`, or falls back to `gh auth token` when the GitHub CLI is signed in. If no token is available or GitHub errors, the feedback is still recorded on the run with `status:"failed"` and the error, and the agent gets a clear message instead of crashing.
+- **Limits/UI/report**: at most `feedbackMaxPerRun` (default 5) submissions are recorded per run; feedback is stored in run snapshots, shown in the TUI/Desktop Feedback panel block (click a filed issue to open it in Desktop) and in the session background report as `Feedback: N report(s) (...)` plus a `## Feedback` section with issue links. `workflow({action:"status"})` includes the same report statuses.
 
 ## Documentation
 
 - [Workflow script API](docs/workflow-script-api.md) — complete scripting reference, patterns and gotchas.
 - [Architecture](docs/architecture.md) — components, lifecycle, persistence, UI integration, safety.
-- [Development](docs/development.md) — build/test, local integration testing, conventions, release.
+- [Development](docs/development.md) — build/test, local integration testing, conventions, release process.
 
 ## Contributing
 
