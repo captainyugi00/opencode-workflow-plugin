@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-26
+
+### Fixed
+
+- Fixed the Desktop Workflows panel, composer pill and popover crashing in OpenCode's Psychoscript GUI runtime with `ReferenceError: Unknown identifier 'Intl'`. `gui/format.js` now formats USD prices, token counts and update-check timestamps with dependency-free helpers instead of `Intl`/locale APIs. Added a regression test forbidding `Intl`, `toLocale*` and `localeCompare` in `gui/*.js`.
+
 ## [0.2.1] - 2026-12-25
 
 ### Fixed

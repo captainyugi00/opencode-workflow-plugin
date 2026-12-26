@@ -38,7 +38,7 @@ For security issues, follow [SECURITY.md](SECURITY.md) instead of opening a publ
 - TypeScript sources use erasable syntax only (no `enum`, `namespace`, parameter properties) because tests run directly under Node's type stripping.
 - The server/TUI parts must not add third-party runtime dependencies; the Desktop GUI is plain CommonJS ES2021.
 - Keep the plugin cross-platform (Windows, macOS, Linux): Node path/filesystem APIs only, no shell commands in runtime code, tests use temp directories.
-- Preserve existing comments/docs about non-obvious behavior (especially the gateway quiet-child marker, journal replay, and knowledge budget logic).
+- Preserve existing comments/docs about non-obvious behavior (especially the gateway quiet-child marker, journal replay, knowledge budget logic, and Desktop's Psychoscript sandbox lacking `Intl`/locale APIs).
 - Follow the existing style (2-space indent, double quotes, no semicolons in `.ts`/`.tsx`, semicolons in `gui/*.js`).
 
 ## Code of conduct

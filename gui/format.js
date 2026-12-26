@@ -105,22 +105,39 @@ function formatCompactTokens(count) {
   return String(Math.round(count));
 }
 
+/** Group integer digits with commas without locale APIs. @param {number} value */
+function groupDigits(value) {
+  const negative = value < 0;
+  const digits = String(Math.abs(Math.trunc(value)));
+  let out = "";
+  for (let i = 0; i < digits.length; i += 1) {
+    if (i > 0 && (digits.length - i) % 3 === 0) out += ",";
+    out += digits[i];
+  }
+  return negative ? `-${out}` : out;
+}
+
 /** @param {number} count */
 function formatTokensFull(count) {
   if (!Number.isFinite(count) || count <= 0) return "0";
-  return Math.round(count).toLocaleString("en-US");
+  return groupDigits(Math.round(count));
 }
 
 /** @param {number} cost */
 function formatUsd(cost) {
   if (!Number.isFinite(cost) || cost <= 0) return "$0.00";
   if (cost < 0.01) return `$${cost.toFixed(4)}`;
-  return new Intl.NumberFormat("en-US", {
-    style: "currency",
-    currency: "USD",
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  }).format(cost);
+  const fixed = cost.toFixed(2);
+  const dot = fixed.indexOf(".");
+  return `$${groupDigits(Number(fixed.slice(0, dot)))}${fixed.slice(dot)}`;
+}
+
+/** Local date/time without locale APIs (YYYY-MM-DD HH:mm:ss). @param {number} ms */
+function formatDateTime(ms) {
+  if (typeof ms !== "number" || !Number.isFinite(ms)) return "";
+  const date = new Date(ms);
+  const pad = (/** @type {number} */ n) => (n < 10 ? `0${n}` : String(n));
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
 
 /**
@@ -423,7 +440,7 @@ function updateFooter(update) {
 function updateFooterDetail(update) {
   if (!update) return "";
   const parts = [`Workflows v${update.current}`, `${update.mode} install`, update.autoUpdate ? "auto-update on" : "auto-update off"];
-  if (update.checkedAt) parts.push(`checked ${new Date(update.checkedAt).toLocaleString()}`);
+  if (update.checkedAt) parts.push(`checked ${formatDateTime(update.checkedAt)}`);
   if (update.error) parts.push(update.error);
   return parts.join(" · ");
 }
@@ -515,9 +532,11 @@ module.exports = {
   resultText,
   normalizeTokenUsage,
   tokenTotal,
+  groupDigits,
   formatCompactTokens,
   formatTokensFull,
   formatUsd,
+  formatDateTime,
   formatUsageCompact,
   formatUsageBreakdown,
   runUsageLabel,

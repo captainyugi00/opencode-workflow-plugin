@@ -42,6 +42,7 @@ function jsonStringBody(value) {
 }
 
 let updated = false
+let configured = false
 const oldVariants = [root, root.replaceAll("\\", "/"), root.replaceAll("/", "\\")]
 const newPath = managedDir.replaceAll("\\", "/")
 for (const candidate of configCandidates()) {
@@ -51,6 +52,7 @@ for (const candidate of configCandidates()) {
     continue
   }
   const original = await readFile(candidate, "utf8")
+  if (original.includes(jsonStringBody(newPath))) configured = true
   let next = original
   for (const variant of oldVariants) {
     const before = jsonStringBody(variant)
@@ -62,11 +64,16 @@ for (const candidate of configCandidates()) {
     await writeFile(candidate, next, "utf8")
     console.log(`Updated ${candidate} to use the managed install path`)
     updated = true
+    configured = true
     break
   }
 }
 
-if (!updated) {
+if (updated) {
+  // reported above
+} else if (configured) {
+  console.log("Global config already points to the managed install path.")
+} else {
   console.log("Global config was not changed. Add this path to your opencode.jsonc plugins array:")
   console.log(`  "${newPath}"`)
 }

@@ -53,6 +53,16 @@ test("package, lockfile and Desktop manifest versions stay in sync", async () =>
   assert.equal(lock.packages[""]?.version, manifest.version)
 })
 
+test("Desktop GUI scripts avoid runtime globals missing from Psychoscript", async () => {
+  // Desktop's Psychoscript sandbox has no `Intl`; locale helpers otherwise throw at render time.
+  for (const file of ["gui/format.js", "gui/view.js", "gui/init.js"]) {
+    const source = await readFile(path.join(root, file), "utf8")
+    assert.doesNotMatch(source, /\bIntl\b/, `${file} must not use Intl`)
+    assert.doesNotMatch(source, /\.toLocale[A-Z]/, `${file} must not use locale string methods`)
+    assert.doesNotMatch(source, /\.localeCompare\(/, `${file} must not use localeCompare`)
+  }
+})
+
 test("skill copies stay in sync", async () => {
   const canonical = await readFile(path.join(root, "skills/workflows/SKILL.md"), "utf8")
   const local = await readFile(path.join(root, ".opencode/skills/workflows/SKILL.md"), "utf8")
