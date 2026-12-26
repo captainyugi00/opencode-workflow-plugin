@@ -34,6 +34,8 @@ const fmt = require(formatCopy) as {
   formatCompactTokens: (count: number) => string
   formatTokensFull: (count: number) => string
   formatUsd: (cost: number) => string
+  formatDateTime: (ms: number) => string
+  groupDigits: (value: number) => string
   formatUsageCompact: (usage: any) => string
   formatUsageBreakdown: (tokens: any) => string
   runUsageLabel: (run: any) => string
@@ -162,9 +164,14 @@ test("gui format helpers format token usage and prices like OpenCode", () => {
   assert.equal(fmt.formatCompactTokens(843_000), "843k")
   assert.equal(fmt.formatCompactTokens(1_500_000), "1.5M")
   assert.equal(fmt.formatTokensFull(2300), "2,300")
+  assert.equal(fmt.formatTokensFull(1234567), "1,234,567")
+  assert.equal(fmt.groupDigits(1000), "1,000")
   assert.equal(fmt.formatUsd(0.03), "$0.03")
   assert.equal(fmt.formatUsd(0.0024), "$0.0024")
   assert.equal(fmt.formatUsd(1.5), "$1.50")
+  assert.equal(fmt.formatUsd(1234.5), "$1,234.50")
+  assert.equal(fmt.formatUsd(1234567.891), "$1,234,567.89")
+  assert.match(fmt.formatDateTime(Date.UTC(2026, 0, 2, 3, 4, 5)), /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/)
   assert.equal(
     fmt.formatUsageCompact({
       tokens: { input: 1000, output: 200, reasoning: 50, cacheRead: 100, cacheWrite: 50 },

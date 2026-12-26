@@ -214,6 +214,7 @@ State is persisted to `<data>/opencode/plugin-updates/opencode-workflow-plugin/s
 - Workflow scripts are plain JS executed in-process via `AsyncFunction`; no shell is involved.
 - Tests use `os.tmpdir()` and `fs.mkdtemp` and run on Windows, macOS and Linux in CI.
 - GUI files are CommonJS ES2021 as required by Desktop's Psychoscript loader; `.ts`/`.tsx` sources use erasable TypeScript only (no enums/namespaces/parameter properties) so Node's type stripping can run tests directly.
+- Desktop GUI files run in Psychoscript, which has no `Intl` or locale string APIs (`toLocaleString`, `toLocaleTimeString`, `localeCompare`). Format prices, grouped counts and timestamps manually in `gui/format.js`; `test/project.test.ts` guards this.
 
 ## Security and trust boundaries
 
